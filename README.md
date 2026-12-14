@@ -1,24 +1,48 @@
-# Malverse-2.0
+# MalVerse 2.0
 
-Pipeline que usa um LLM para interpretar o comportamento de um binário suspeito a partir de logs do `strace`, com aprofundamento por execução simbólica usando [angr](https://angr.io/).
+Pipeline para identificar, interpretar e documentar o comportamento de binários suspeitos a partir de evidências coletadas pelo `strace` e pelo [angr](https://angr.io/), com apoio de um LLM na correlação e síntese dos resultados.
 
 > **Status:** projeto em fase inicial. O fluxo abaixo é a proposta e ainda pode mudar.
 
 ## Objetivo
 
-Automatizar parte da análise de malware: executar o binário em ambiente isolado, coletar os logs, analisar com IA em iterações e gerar um relatório.
+Automatizar parte da análise comportamental de binários Linux no formato ELF: executar o binário em ambiente isolado, coletar evidências, interpretá-las em iterações e documentar os comportamentos observados em um relatório rastreável.
+
+O MalVerse 2.0 não é um detector nem um classificador de malware. Seu objetivo é identificar e interpretar comportamentos apresentados pelo binário, sempre fundamentando os achados nas evidências produzidas pelas ferramentas de análise.
+
+## Contexto
+
+O projeto parte das questões de pesquisa discutidas no artigo [Malware MultiVerse](https://arxiv.org/abs/2109.06127), que descreve o MalVerse original. O artigo é utilizado exclusivamente como referência científica.
+
+O MalVerse 2.0 será uma implementação independente, desenvolvida do zero com tecnologias atuais. O repositório e o código da implementação original não serão usados como base de desenvolvimento, pois suas dependências e decisões de implementação estão desatualizadas.
 
 ## Fluxo
 
 ```
 1. Sandbox isolada     executa o binário com strace
-2. Coleta              salva os logs brutos
-3. Pré-processamento   filtra ruído e divide em blocos
-4. Análise com LLM     analisa bloco a bloco, acumulando um resumo
-5. Verificação         se estiver incompleto, roda de novo o que falta
-6. Execução simbólica  angr investiga os pontos suspeitos
-7. Relatório final     LLM consolida os resultados do strace e do angr
+2. Diagnóstico         verifica arquitetura, dependências e condições da execução
+3. Coleta              salva os logs brutos e registra limitações
+4. Pré-processamento   filtra ruído e divide os logs em blocos
+5. Análise com LLM     interpreta os blocos e acumula um resumo fundamentado
+6. Verificação         avalia a completude e identifica lacunas nas evidências
+7. Execução simbólica  angr produz evidências complementares
+8. Relatório final     LLM correlaciona e sintetiza os resultados do strace e do angr
 ```
+
+### Diagnóstico da execução
+
+Antes da interpretação comportamental, a execução passa por um diagnóstico inicial. Essa etapa verifica a arquitetura do binário, suas dependências, a disponibilidade de bibliotecas compartilhadas (`.so`), possíveis incompatibilidades com o ambiente e ocorrências como falhas de inicialização ou *crashes*.
+
+O diagnóstico deve distinguir limitações ou falhas do ambiente de análise dos comportamentos efetivamente apresentados pelo binário. Execuções incompletas e evidências que não puderam ser coletadas devem ser registradas no relatório, sem transformar ausência de observação em ausência de comportamento.
+
+### Responsabilidades dos componentes
+
+- **Ambiente isolado:** oferece as condições para a execução segura dos binários.
+- **`strace`:** realiza a coleta inicial de chamadas de sistema e produz as evidências da análise dinâmica.
+- **angr:** realiza a execução simbólica e produz evidências complementares.
+- **LLM:** interpreta, correlaciona e sintetiza os logs e os resultados produzidos pelo `strace` e pelo angr.
+
+O LLM não controla diretamente a execução simbólica. Sua atuação se restringe à interpretação das evidências produzidas pelas ferramentas e à elaboração dos relatórios parciais e final.
 
 ### Controle de contexto
 
@@ -30,13 +54,20 @@ A análise é considerada completa quando:
 
 - todos os blocos do log foram processados;
 - o relatório cobre arquivos, processos, rede e persistência (mesmo que a resposta seja "nada observado");
+- o diagnóstico e as eventuais limitações ou interrupções da execução foram registrados;
 - cada achado aponta a linha do log ou o resultado do angr que o sustenta.
 
-Há um número máximo de iterações para evitar loops.
+Há um número máximo de iterações para evitar loops. A completude se refere ao processamento e à documentação das evidências disponíveis, não à garantia de que todos os comportamentos possíveis do binário foram observados.
 
 ## Escopo
 
 - Alvo inicial: binários Linux (ELF).
+
+## Dataset
+
+O [MalwareBazaar](https://bazaar.abuse.ch/) é uma possível fonte de amostras para os experimentos. Nesta fase inicial, serão considerados binários Linux no formato ELF.
+
+A quantidade de amostras, as famílias de malware e os critérios definitivos de seleção ainda serão definidos durante o desenvolvimento da pesquisa.
 
 ## Segurança
 
@@ -52,6 +83,7 @@ Há um número máximo de iterações para evitar loops.
 
 ### Análise de malware
 
+- [Malware MultiVerse](https://arxiv.org/abs/2109.06127) (Botacin e Grégio, 2021): artigo original do MalVerse e referência científica para este projeto.
 - [A Survey on Automated Dynamic Malware-Analysis Techniques and Tools](https://sites.cs.ucsb.edu/~chris/research/doc/acmsurvey12_dynamic.pdf) (Egele et al., 2012): panorama da análise dinâmica.
 - [Understanding Linux Malware](https://www.s3.eurecom.fr/docs/oakland18_cozzi.pdf) (Cozzi et al., 2018): estudo em larga escala de malware para Linux. **Sugestão de primeira leitura.**
 
@@ -85,6 +117,7 @@ Há um número máximo de iterações para evitar loops.
   - uso de LLMs em análise de malware e de logs, incluindo alucinação e *prompt injection*.
 - [ ] Montar a sandbox
 - [ ] Coletar os primeiros logs com `strace`
+- [ ] Definir os critérios de seleção do dataset
 - [ ] Definir o LLM e o formato do relatório
 - [ ] Implementar o loop de análise e verificação
 - [ ] Integrar o angr
