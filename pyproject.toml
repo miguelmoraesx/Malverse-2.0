@@ -1,0 +1,35 @@
+[project]
+name = "malverse"
+version = "0.0.1"
+description = "MalVerse 2.0: framework híbrido de análise de binários Linux (MVP-0: strace + SQLite)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+malverse = "malverse.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/malverse"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: executa binários do corpus com strace"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Linhas de trace reais são longas; fixtures importadas de outro módulo de teste são "redefinidas".
+"tests/*" = ["E501", "F811"]

@@ -2,7 +2,115 @@
 
 Framework híbrido para analisar binários Linux suspeitos (ELF), combinando **execução nativa em ambiente isolado**, **execução simbólica com o [angr](https://angr.io/)** e um **modelo do ambiente Linux** que é refinado a cada iteração. Um LLM auxilia em pontos delimitados do fluxo: pré-selecionar os pontos de decisão que a execução simbólica deve investigar e redigir os relatórios. O LLM não altera o ambiente nem a execução, e toda saída dele é verificada por componentes determinísticos.
 
-> **Status:** projeto em fase inicial. A arquitetura abaixo é a proposta e ainda pode mudar.
+> **Status:** o MVP está implementado: execução com `strace` sem rede, registro em SQLite, evidências e modelo de ambiente com proveniência e versões, CLI e interface web. Ele roda **apenas um corpus sintético benigno**. A arquitetura completa, descrita a partir de [Objetivo](#objetivo), é a proposta da pesquisa e ainda pode mudar.
+
+## MVP atual: como funciona e como rodar
+
+O MVP prova o funcionamento essencial: **executar, observar, registrar com proveniência e ver o conhecimento sobre o ambiente evoluir a cada execução**. No começo não sabemos quase nada sobre o binário; cada run revela um pouco mais.
+
+```
+compilar corpus → registrar amostra → executar → coletar evidências → atualizar o modelo
+                                          ↑                                   │
+                                          └──── você muda o ambiente ←────────┘
+```
+
+O guia completo (conceitos, comandos, interface, banco, segurança, testes e solução de problemas) está em **[`docs/mvp-guia.md`](docs/mvp-guia.md)**.
+
+### O que ele faz
+
+1. **Registra** um ELF: SHA256 e cópia somente leitura. Registrar não executa.
+2. **Executa** com `strace`, sem rede (`unshare -Un`), com timeout. A árvore de processos inteira morre no final, em qualquer situação. Só executa o que está na **lista permitida**, ou seja, o corpus compilado pela própria ferramenta.
+3. **Guarda** a execução (RUN-001, RUN-002…) e cada linha do trace no SQLite, com o comando exato, o hash executado e as versões das ferramentas.
+4. **Coleta evidências** do trace: arquivos procurados, lidos e escritos; bibliotecas; processos; conexões; consultas ao sistema. Cada evidência aponta para as linhas do trace de onde saiu.
+5. **Atualiza o modelo de ambiente** com fatos e a proveniência de cada um: *observado*, *assumido*, *sugerido pela execução simbólica* (por enquanto simulado) e *desconhecido*. Uma nova **versão do modelo** só nasce quando algo é aprendido.
+6. **Diagnostica** cada execução sem confundir falha do ambiente com comportamento do binário.
+7. **Mostra tudo** pela CLI ou por uma interface web local (`malverse serve`), sobre o mesmo banco.
+
+### Exemplo: o binário que "aprende" sobre o ambiente
+
+| Passo | O que acontece | Modelo |
+|---|---|---|
+| — | Nada executado ainda | **v0**: vazio |
+| RUN-001 | `config_check` procura `config_check.conf`, não acha e sai com 2 | **v1**: arquivo *ausente* (observado), conteúdo *desconhecido* |
+| `env set` | O analista cria o arquivo | **v2**: arquivo *presente* (assumido) |
+| RUN-002 | O binário lê o arquivo, grava `output.txt` e sai com 0 | **v3**: *presente* e *lido* (observado), `output.txt` escrito |
+| RUN-003 | Mesmo comportamento | Nenhuma versão nova (um dos sinais de parada) |
+
+### Requisitos
+
+| Dependência | Uso | Testado com |
+|---|---|---|
+| Linux x86_64 | | Ubuntu, kernel 7.0 |
+| Python ≥ 3.12 | o MalVerse | 3.14 |
+| [`uv`](https://docs.astral.sh/uv/) | ambiente e dependências Python | 0.14 |
+| `strace` com `--kill-on-exit` | registro das syscalls | 6.19 |
+| `unshare` (util-linux) com *user namespaces* sem privilégio | execução sem rede | 2.41 |
+| `cc` (gcc ou clang) e `make` | compilar o corpus | gcc 15, make 4.4 |
+
+- **Em tempo de execução, não há dependências Python:** só a biblioteca padrão.
+- **De desenvolvimento:** `pytest` e `ruff`, instalados pelo `uv sync`.
+- **A interface web** é HTML, CSS e JavaScript puros, sem build.
+
+### Instalação
+
+```bash
+sudo apt install strace util-linux build-essential python3   # Ubuntu/Debian
+pipx install uv                                               # ou: curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone git@github.com:miguelmoraesx/Malverse-2.0.git && cd Malverse-2.0
+uv sync
+unshare -Un true && echo "isolamento de rede OK"
+```
+
+### Como rodar
+
+```bash
+uv run malverse corpus build                                   # compila o corpus e libera os hashes
+ID=$(uv run malverse submit data/corpus/config_check | cut -d' ' -f1)
+uv run malverse run $ID                                        # RUN-001  completed  exit=2
+uv run malverse show $ID RUN-001                               # diagnóstico e versão do modelo
+uv run malverse model $ID                                      # o que já sabemos (v1)
+uv run malverse env set config_check.conf --text "modo=teste"  # muda o ambiente (v2)
+uv run malverse run $ID                                        # RUN-002  completed  exit=0  (v3)
+uv run malverse model $ID --version 1                          # versões antigas continuam consultáveis
+uv run malverse simulate $ID                                   # fatos simulados da execução simbólica
+uv run malverse serve                                          # interface web em http://127.0.0.1:8765
+uv run pytest -q                                               # 101 testes
+```
+
+Os dados ficam em `./data/` (ou em `$MALVERSE_HOME`), fora do Git.
+
+### Comandos
+
+| Comando | O que faz |
+|---|---|
+| `malverse corpus build` | compila `corpus/*.c` e substitui a lista permitida |
+| `malverse submit <arquivo>` | registra uma amostra (não executa) |
+| `malverse run <id> [--timeout S]` | executa, coleta evidências e atualiza o modelo |
+| `malverse show <id> [RUN-NNN]` | mostra a amostra e as runs, ou os detalhes de uma run |
+| `malverse model <id> [--version N] [--noise] [--real]` | mostra o modelo de ambiente e o que é novo em cada versão |
+| `malverse env set/rm/ls` | gerencia o ambiente simulado (`data/env/`) |
+| `malverse simulate <id>` | carrega os fatos simulados de `corpus/simulado/` |
+| `malverse serve [--port N]` | abre a interface web local |
+
+### Segurança
+
+> **O executor local não é sandbox.** O `unshare -Un` corta só a rede; o binário roda com o seu usuário e enxerga os seus arquivos.
+
+Por isso, só o corpus sintético benigno executa, e **nenhuma amostra real roda antes de a VM existir**. Um ELF enviado pela interface é registrado, mas a execução é recusada.
+
+A interface web escuta só em `127.0.0.1`, exige um token por sessão e mostra a saída dos binários como texto, nunca como HTML.
+
+### Documentação do MVP
+
+| Documento | Conteúdo |
+|---|---|
+| [`docs/mvp-guia.md`](docs/mvp-guia.md) | guia completo: instalação, conceitos, comandos, interface, banco, testes, solução de problemas |
+| [`docs/mvp0-arquitetura.md`](docs/mvp0-arquitetura.md) | arquitetura e pipeline da execução, com diagramas |
+| [`docs/mvp1-modelo.md`](docs/mvp1-modelo.md) | evidências, fatos, proveniência e versões, com diagramas |
+| [`docs/mvp.md`](docs/mvp.md) | decisões, modelo de ameaça, revisões e limites conhecidos |
+| [`docs/modulos.md`](docs/modulos.md) | plano de todos os módulos do framework completo |
+
+O MVP ainda **não tem** análise estática, angr de verdade, bibliotecas placeholder, ciclo automático, LLM nem VM. Esses são os próximos passos da arquitetura descrita abaixo.
 
 ## Objetivo
 
@@ -428,6 +536,8 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
 
 ## Próximos passos
 
+O planejamento dos módulos de código, das dependências entre eles e da ordem de desenvolvimento está em [`docs/modulos.md`](docs/modulos.md).
+
 - [ ] Estudar artigos que formam a base da pesquisa (em paralelo com a montagem do ambiente):
   - análise de malware, estática e dinâmica;
   - chamadas de sistema do Linux e `strace`;
@@ -435,12 +545,14 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
   - execução simbólica e angr, incluindo limitações como a explosão de caminhos;
   - ligação dinâmica no Linux (loader, `DT_NEEDED`, versionamento de símbolos, `dlopen`);
   - uso de LLMs em análise de malware e de logs, incluindo alucinação e *prompt injection*.
-- [ ] Definir o esquema de dados (evidências, fatos do modelo de ambiente, artefatos placeholder)
-- [ ] Implementar o gerenciador de amostras e a análise estática
+- [x] MVP: execução com `strace` sem rede, SQLite, evidências e modelo de ambiente com proveniência e versões, CLI e interface web (ver [MVP atual](#mvp-atual-como-funciona-e-como-rodar))
+- [ ] Definir o esquema de dados. Evidências e fatos do modelo de ambiente: feito no MVP. Artefatos placeholder: falta.
+- [x] Implementar o gerenciador de amostras
+- [ ] Implementar a análise estática
 - [ ] Montar a sandbox
-- [ ] Coletar os primeiros logs com `strace`
+- [x] Coletar os primeiros logs com `strace` (corpus sintético)
 - [ ] Definir os critérios de seleção do dataset
-- [ ] Implementar o coletor de evidências e o diagnóstico da execução
+- [x] Implementar o coletor de evidências e o diagnóstico da execução (primeira versão, sobre `strace`)
 - [ ] Implementar o gerador de placeholders instrumentados
 - [ ] Implementar a síntese de contexto (desmontagem + cobertura + syscalls/chamadas ligadas às instruções)
 - [ ] Implementar a pré-seleção de alvos do angr com LLM e a verificação determinística

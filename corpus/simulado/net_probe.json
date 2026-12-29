@@ -1,0 +1,19 @@
+{
+  "aviso": "SIMULADO. Fatos escritos à mão para validar a estrutura do modelo antes do angr existir (decisão Q10). Descrevem o que a execução simbólica sugeriria a partir do código de corpus/net_probe.c. Não são evidência.",
+  "facts": [
+    {
+      "domain": "servicos",
+      "subject": "AF_INET 192.0.2.1:80",
+      "attribute": "condição de desvio",
+      "value": "se a conexão for estabelecida, imprime 'conectou' e sai com 1; senão sai com 0",
+      "note": "simulado: desvio sobre o retorno de connect(); o caminho 'conectou' fica escondido sem rede"
+    },
+    {
+      "domain": "servicos",
+      "subject": "AF_INET 192.0.2.1:80",
+      "attribute": "dados enviados",
+      "value": "nenhum: o programa não envia nem lê dados depois de conectar",
+      "note": "simulado"
+    }
+  ]
+}

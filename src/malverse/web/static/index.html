@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="malverse-token" content="__MALVERSE_TOKEN__">
+  <title>MalVerse 2.0 · MVP-1</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <span class="title">MalVerse 2.0</span>
+      <span class="tag">MVP-1</span>
+    </div>
+    <div class="warn" title="O unshare -Un corta só a rede IP. O binário roda com o seu usuário e enxerga os seus arquivos.">
+      Executor local: <strong>não é sandbox</strong>. Só o corpus sintético roda; qualquer outro ELF é recusado.
+    </div>
+    <div class="ws" id="workspace"></div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-head">
+          <h2><span class="step">1</span> Corpus sintético</h2>
+          <button id="btn-build" class="btn small">Compilar</button>
+        </div>
+        <p class="hint">Binários benignos escritos por nós. Só eles podem executar.</p>
+        <ul id="corpus-list" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <h2><span class="step">2</span> Enviar ELF</h2>
+        <label id="drop" class="drop">
+          <input id="file" type="file" hidden>
+          <span class="drop-title">Arraste um arquivo aqui</span>
+          <span class="drop-sub">ou clique para escolher</span>
+        </label>
+        <p class="hint">Enviar só <strong>registra</strong> (SHA256 e cópia somente leitura). Nada é executado. Fora do corpus, a execução é recusada.</p>
+      </section>
+
+      <section class="card">
+        <h2><span class="step">3</span> Amostras</h2>
+        <ul id="sample-list" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2><span class="step">4</span> Ambiente simulado</h2>
+          <button id="btn-env-new" class="btn small ghost">+ Arquivo</button>
+        </div>
+        <p class="hint">Pasta <code>data/env/</code>: persiste entre execuções. Criar um arquivo aqui muda o que o binário encontra na próxima run.</p>
+        <ul id="env-list" class="list"></ul>
+        <div class="changes" hidden>
+          <div class="hint" style="margin:10px 0 4px"><strong>Últimas mudanças</strong> (viram fatos <em>assumidos</em> nas amostras que citam o arquivo)</div>
+          <ul id="env-changes" class="list mini"></ul>
+        </div>
+      </section>
+    </aside>
+
+    <main id="main" class="main"></main>
+  </div>
+
+  <dialog id="env-dialog">
+    <form method="dialog" id="env-form">
+      <h3>Arquivo do ambiente</h3>
+      <label>Nome <input id="env-name" required pattern="[A-Za-z0-9_\-][A-Za-z0-9._\-]{0,99}" placeholder="config_check.conf"></label>
+      <label>Conteúdo <textarea id="env-content" rows="8" placeholder="modo=teste"></textarea></label>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn ghost" formnovalidate>Cancelar</button>
+        <button value="save" class="btn">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

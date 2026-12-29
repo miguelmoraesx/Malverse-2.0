@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Dados locais: banco, amostras, traces e corpus compilado. Nunca versionar.
+data/
+

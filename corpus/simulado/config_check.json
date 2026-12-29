@@ -1,0 +1,26 @@
+{
+  "aviso": "SIMULADO. Fatos escritos à mão para validar a estrutura do modelo antes do angr existir (decisão Q10). Descrevem o que a execução simbólica sugeriria a partir do código de corpus/config_check.c. Não são evidência.",
+  "facts": [
+    {
+      "domain": "sistema_arquivos",
+      "subject": "<env>/config_check.conf",
+      "attribute": "condição de desvio",
+      "value": "se a abertura do arquivo falhar, o programa sai com código 2 sem executar o resto",
+      "note": "simulado: desvio sobre o retorno de fopen()"
+    },
+    {
+      "domain": "sistema_arquivos",
+      "subject": "<env>/config_check.conf",
+      "attribute": "restrição sobre o conteúdo",
+      "value": "nenhuma: qualquer conteúdo legível (até 255 bytes) leva ao mesmo caminho",
+      "note": "simulado: o conteúdo lido não é usado em nenhuma condição"
+    },
+    {
+      "domain": "sistema_arquivos",
+      "subject": "<run>/work/output.txt",
+      "attribute": "caminho alcançável",
+      "value": "gravado só quando a configuração existe; se a criação falhar, sai com 3",
+      "note": "simulado: caminho ainda não observado na RUN-001"
+    }
+  ]
+}
