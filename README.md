@@ -1,6 +1,6 @@
 # MalVerse 2.0
 
-Framework híbrido para analisar binários Linux suspeitos (ELF), combinando **execução nativa em ambiente isolado**, **execução simbólica com o [angr](https://angr.io/)** e um **modelo do ambiente Linux** que é refinado a cada iteração. Um LLM apoia a síntese e a redação dos relatórios.
+Framework híbrido para analisar binários Linux suspeitos (ELF), combinando **execução nativa em ambiente isolado**, **execução simbólica com o [angr](https://angr.io/)** e um **modelo do ambiente Linux** que é refinado a cada iteração. Um LLM auxilia em pontos delimitados do fluxo: pré-selecionar os pontos de decisão que a execução simbólica deve investigar e redigir os relatórios. O LLM não altera o ambiente nem a execução, e toda saída dele é verificada por componentes determinísticos.
 
 > **Status:** projeto em fase inicial. A arquitetura abaixo é a proposta e ainda pode mudar.
 
@@ -26,6 +26,8 @@ O framework combina três abordagens que **trocam informações entre si**, em v
 
 A característica central é ser **iterativo**. Os resultados da execução nativa orientam a análise simbólica, os dois atualizam o modelo de ambiente, e o modelo atualizado prepara a próxima execução controlada.
 
+Um LLM atua como **apoio** entre essas abordagens (ver [Papel do LLM](#papel-do-llm)). Ele prioriza onde a execução simbólica deve olhar, o que reduz a explosão de caminhos, e ajuda a redigir os relatórios. Quem decide e valida são sempre os componentes determinísticos.
+
 ## Arquitetura
 
 ```
@@ -44,12 +46,13 @@ BINÁRIO ELF
 4. Execução nativa            VM isolada: syscalls, arquivos,        |
     |                         processos, rede, erros                 |
     v                                                                |
-5. Coletor de evidências      logs, erros, comportamento, saída      |
-    |                                                                |
+5. Coletor de evidências      logs, erros, comportamento, saída,     |
+    |                         cobertura do código executado          |
     v                                                                |
-6. Execução simbólica (angr)  caminhos, condições de desvio,         |
-    |                         dependências de dados, checagens       |
-    v                         de ambiente                            |
+6. Execução simbólica (angr)  [LLM] pré-seleção de alvos;            |
+    |                         caminhos, condições de desvio,         |
+    v                         dependências de dados, checagens       |
+                              de ambiente                            |
 7. Refinamento do modelo      compara achados, identifica lacunas,   |
     |                         versiona o modelo                      |
     v                                                                |
@@ -58,17 +61,19 @@ BINÁRIO ELF
    NÃO
     v
 8. Análise de comportamento   atos suspeitos, estágios, confiança
-    |
+    |                         [LLM] síntese e redação do relatório
     v
 RELATÓRIO FINAL
 ```
+
+Os pontos marcados com **[LLM]** são os únicos em que um modelo de linguagem participa. Ele não é um componente à parte: atua **dentro** de dois componentes já existentes, e em ambos a saída é verificada por código determinístico.
 
 ### Componentes
 
 1. **Gerenciador de amostras:** atribui um ID único, calcula o SHA256, registra os metadados do arquivo e mantém o histórico de execuções da amostra. A amostra original nunca é alterada.
 2. **Análise estática:** examina o binário sem executá-lo, com ferramentas como LIEF, `readelf`, `objdump` e `strings`. Identifica arquitetura e formato, símbolos importados e exportados, bibliotecas compartilhadas exigidas (`DT_NEEDED`), seções ELF e strings relevantes. Essa etapa produz o modelo de ambiente inicial.
 3. **Modelo de ambiente:** representação versionada do ambiente que o programa espera (detalhada na seção [Modelo de ambiente](#modelo-de-ambiente)).
-4. **Execução nativa:** executa o binário em uma VM Linux descartável e fortemente isolada. O monitoramento parte do `strace` e pode ser complementado por eBPF e `auditd`. Registra chamadas de sistema, acesso a arquivos, criação de processos, tentativas de comunicação de rede, erros de execução e informações de término.
+4. **Execução nativa:** executa o binário em uma VM Linux descartável e fortemente isolada. O monitoramento parte do `strace` e pode ser complementado por eBPF e `auditd`. Registra chamadas de sistema, acesso a arquivos, criação de processos, tentativas de comunicação de rede, erros de execução e informações de término. Também registra a **cobertura** (quais instruções foram executadas), que delimita onde podem estar os pontos de decisão.
 5. **Coletor de evidências:** organiza o que foi observado em registros estruturados por execução. Exemplo:
 
    ```
@@ -85,7 +90,9 @@ RELATÓRIO FINAL
    ```
 
    Essa etapa faz o **diagnóstico da execução**. Ela verifica arquitetura, dependências, disponibilidade de bibliotecas compartilhadas (`.so`), incompatibilidades com o ambiente, falhas de inicialização e *crashes*, e distingue limitações do ambiente de análise dos comportamentos efetivamente apresentados pelo binário. Execuções incompletas e evidências que não puderam ser coletadas são registradas, sem transformar ausência de observação em ausência de comportamento.
-6. **Execução simbólica:** usa o angr e o Claripy nos trechos de código ligados às dependências e condições não resolvidas pela execução nativa. Ela não percorre o programa inteiro, o que também limita a explosão de caminhos. Analisa funções relevantes, condições de desvio, dependências de dados, uso de valores de retorno e checagens envolvendo arquivos, variáveis de ambiente e propriedades do sistema.
+6. **Execução simbólica:** usa o angr e o Claripy nos trechos de código ligados às dependências e condições não resolvidas pela execução nativa. Ela não percorre o programa inteiro, o que também limita a explosão de caminhos. Funciona em dois passos:
+   - **Pré-seleção de alvos (assistida por LLM):** um *ponto de decisão* é um desvio condicional executado que tem um caminho não executado e que pode estar escondendo comportamento (por exemplo, `if (dlopen(...) == NULL) exit(1)`). Um passo determinístico monta um contexto unificado: código desmontado, endereços executados marcados e cada syscall/chamada de biblioteca com seus argumentos e retorno ao lado da instrução que a originou. O LLM devolve pontos de decisão candidatos ranqueados. Uma verificação determinística descarta ou corrige os inválidos (detalhes em [Papel do LLM](#papel-do-llm)).
+   - **Análise com o angr:** os candidatos verificados são analisados em ordem de prioridade. O angr analisa funções relevantes, condições de desvio, dependências de dados, uso de valores de retorno e checagens envolvendo arquivos, variáveis de ambiente e propriedades do sistema.
    Os achados simbólicos são **evidência analítica**. Eles não provam que um comportamento ocorreria na execução nativa.
 7. **Refinamento e validação do modelo:** compara as observações nativas com os achados simbólicos, identifica o que permanece desconhecido, atualiza as premissas e gera uma nova versão do modelo. A validação confronta o modelo atualizado com novas observações. Exemplo:
    - *execução nativa:* uma dependência foi reportada como ausente;
@@ -93,7 +100,7 @@ RELATÓRIO FINAL
    - *execução simbólica:* o código chamador usa o valor de retorno em uma condição;
    - *modelo de ambiente:* a dependência está ausente e sua semântica é desconhecida;
    - *resultado:* a dependência e seu comportamento desconhecido são registrados como requisito do ambiente.
-8. **Análise de comportamento:** consolida as evidências em uma análise compreensível. Cobre comportamento de execução, atividade em arquivos, processos e rede, dependências de ambiente, operações suspeitas e **diferenças entre o comportamento observado e o previsto**. Atribui um nível de confiança a cada achado.
+8. **Análise de comportamento:** consolida as evidências em uma análise compreensível. Cobre comportamento de execução, atividade em arquivos, processos e rede, dependências de ambiente, operações suspeitas e **diferenças entre o comportamento observado e o previsto**. Atribui um nível de confiança a cada achado. O LLM redige a síntese e o relatório, e um verificador determinístico confere as citações. Sugestões do LLM sobre como ativar comportamentos ainda escondidos entram no relatório como **recomendações para o analista**, sem aplicação automática.
 
 ## Modelo de ambiente
 
@@ -165,6 +172,8 @@ Identificar dependências e condições não resolvidas     |    |
   |                                                     |    |
   v                                                     |    |
 Analisar o código relevante com o angr                  |    |
+  ([LLM] pré-seleciona os alvos; verificação            |    |
+   determinística filtra e corrige)                     |    |
   |                                                     |    |
   v                                                     |    |
 Comparar achados simbólicos com observações nativas     |    |
@@ -181,6 +190,7 @@ Consolidar as evidências  <-----------------------------+
   |
   v
 Análise de comportamento e relatório final
+([LLM] redige; citações verificadas)
   |
   v
 FIM
@@ -200,7 +210,7 @@ Considere um executável hipotético `sample_001`, que depende de uma biblioteca
 
    O placeholder é compilado como artefato de teste, e sua versão (e hash) é registrada.
 4. **Segunda execução (RUN-002):** o executável alcança a interface da biblioteca. A instrumentação registra a chamada a `example_init()` e seus argumentos. A função responde de forma inerte.
-5. **Análise com o angr:** o framework examina o código chamador. Ele verifica onde a função é chamada, como os argumentos são construídos, onde o retorno é armazenado e quais desvios dependem dele. Achado simbólico: *o retorno de `example_init()` influencia um desvio condicional; a semântica real da função é desconhecida.* O framework **não presume** a implementação correta nem o valor de retorno pretendido.
+5. **Análise com o angr:** o LLM recebe o código chamador com as instruções executadas marcadas e a chamada a `example_init()` anotada, e aponta o desvio que depende do retorno como ponto de decisão candidato. Depois da verificação, o framework examina esse trecho com o angr. Ele verifica onde a função é chamada, como os argumentos são construídos, onde o retorno é armazenado e quais desvios dependem dele. Achado simbólico: *o retorno de `example_init()` influencia um desvio condicional; a semântica real da função é desconhecida.* O framework **não presume** a implementação correta nem o valor de retorno pretendido.
 6. **Atualização:** o placeholder e o modelo são atualizados com a nova informação de interface. O placeholder continua inerte, e a relação simbólica entre o retorno e o fluxo de controle é registrada.
 7. **Repetição:** o ciclo continua na sequência execução nativa → coleta de evidências → análise simbólica → atualização do modelo → placeholder instrumentado → próxima execução controlada.
 8. **Relatório de dependência:**
@@ -240,13 +250,93 @@ Os requisitos de dependência do executável são aprendidos por observação re
 
 ## Papel do LLM
 
-Componentes **determinísticos** do framework controlam a execução e as decisões de análise: quando executar, o que analisar com o angr, como atualizar o modelo e quando parar. O LLM não controla a execução nativa nem a simbólica.
+O uso do LLM segue o [LUMEN](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.) e o estudo anterior do mesmo grupo, [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024). Os dois trabalhos mostram que:
 
-O LLM atua na **síntese**. Ele resume evidências, explica relações entre achados e redige os relatórios parciais e o final. Todo achado do relatório deve apontar a evidência que o sustenta (linha do log, registro da execução ou resultado do angr).
+- usado de forma ingênua, um LLM erra ao localizar o código que esconde comportamento. No exemplo do LUMEN, foram 83 respostas sem acerto, várias apontando instruções que nem são desvios ou que nunca foram executadas;
+- o desempenho melhora muito quando **ferramentas determinísticas preparam o contexto e verificam a saída**, e quando o papel do LLM é **estreito e não agêntico**;
+- o LLM lida melhor que o angr com laços, propagação de dados por arquivos ou pelo SO e valores que dependem de conhecimento externo, pontos em que a execução simbólica tem dificuldade. No benchmark de *logic bombs* de Xu et al., o GPT-4o acionou 29 de 56 e o angr, 20 de 56. Em compensação, o LLM inventa premissas, e por isso a resposta precisa ser validada por execução.
+
+O LUMEN usa o LLM **no lugar** da exploração de caminhos. O MalVerse 2.0 usa o LLM **para direcionar** a execução simbólica. O LLM prioriza os pontos de decisão, e o angr analisa com precisão só esses pontos.
+
+### Princípios
+
+Adaptados dos cinco princípios do LUMEN:
+
+1. **Ferramentas de domínio primeiro:** desmontagem, traces e cobertura vêm de ferramentas determinísticas, e o LLM nunca analisa o binário bruto.
+2. **Contexto curado:** o LLM recebe só o que é relevante para a tarefa, com as fontes já cruzadas.
+3. **Saídas diversas:** vários modelos e várias respostas reduzem o impacto de alucinações.
+4. **Escopo reduzido e não agêntico:** o fluxo é fixo. O LLM não escolhe ferramentas nem decide os próximos passos da análise.
+5. **Verificação em camadas:** primeiro a consistência da resposta com a entrada, depois a confirmação por reexecução.
+
+### Onde o LLM entra, fase por fase
+
+| Fase | LLM? | Função do LLM | Controle determinístico |
+|---|---|---|---|
+| 1. Gerenciador de amostras | Não | — | Tudo |
+| 2. Análise estática | Não | — | Tudo |
+| 3. Modelo de ambiente | Não | — | Tudo |
+| 4. Execução nativa | Não | — | Tudo |
+| 5. Coletor de evidências | Não | — | Coleta, diagnóstico e **síntese do contexto** para o componente 6 |
+| 6. Execução simbólica: pré-seleção | **Sim** | Ranquear pontos de decisão candidatos e justificar | Verificar, corrigir ou descartar os candidatos |
+| 6. Execução simbólica: angr | Não | — | Analisa os candidatos verificados |
+| 7. Refinamento e validação | Não | — | Atualização do modelo, placeholder, reexecução e critérios de parada |
+| 8. Análise de comportamento e relatório | **Sim** | Sintetizar, redigir e recomendar ativações ao analista | Verificar se toda citação existe e corresponde ao achado |
+
+### Componente 6: pré-seleção de alvos do angr
+
+**Entrada:** um contexto unificado, no estilo da Listing 1 do LUMEN, montado pelo coletor de evidências:
+
+```
+>>0040119a: call   dlopen
+    CALL: dlopen("libexample.so", RTLD_NOW)  RETURN: NULL
+>>004011a0: test   rax, rax
+>>004011a3: je     0x4011c0          <- executado; caminho não executado
+  004011a5: call   example_init       (nunca executado)
+>>004011c0: mov    edi, 1
+>>004011c5: call   exit
+```
+
+- `>>` marca as instruções que foram executadas na execução nativa.
+- Cada syscall ou chamada de biblioteca aparece com argumentos e retorno logo depois da instrução que a originou. A ligação é feita pelo endereço de retorno na pilha, por exemplo com `strace -k`.
+- Funções sem nenhum desvio candidato (executado e com um caminho não executado) são descartadas para economizar tokens. No LUMEN isso reduziu o uso de tokens em cerca de 90%.
+- Se o contexto não couber, as funções são agrupadas em segmentos (*bin packing first-fit*), cada segmento vira uma consulta, e os resultados são agregados pela confiança.
+
+**Prompt:** o prompt de sistema traz as instruções fixas, com persona de analista e raciocínio passo a passo. A mensagem do usuário traz o contexto do segmento. Temperatura 0.
+
+**Saída:** JSON com quatro campos por candidato:
+
+```json
+{ "endereco": "0x4011a3",
+  "proposito": "aborta se libexample.so não carregar",
+  "confianca": 9,
+  "justificativa": "o retorno de dlopen é testado e o caminho falso chama exit" }
+```
+
+**Verificação determinística:**
+- O endereço precisa existir na entrada.
+- Se apontar para uma instrução que não é desvio, é corrigido para o desvio condicional no fim do mesmo bloco básico.
+- O desvio precisa ter sido **executado** e ter um sucessor **não executado**.
+- Candidatos que não passam são descartados.
+- Os que passam viram alvos do angr, na ordem de confiança.
+- O candidato em si **não entra no modelo de ambiente**. Só o resultado do angr entra, como "sugerido pela execução simbólica". Assim o modelo mantém as quatro categorias de proveniência, e o palpite do LLM nunca se mistura com evidência.
+
+### Componente 8: síntese e relatório
+
+O LLM resume as evidências, explica as relações entre os achados e redige os relatórios parciais e o final. Todo achado precisa apontar a evidência que o sustenta: linha do log, registro da execução, resultado do angr ou fato do modelo. Um verificador determinístico confere se cada citação existe.
+
+O relatório também pode trazer **recomendações de ativação para o analista**: o que mudar no ambiente para revelar um comportamento que continua escondido, como criar um arquivo esperado ou passar um argumento. Elas aparecem separadas dos achados, marcadas como hipótese do LLM, e **nunca são aplicadas automaticamente**. As mudanças no ambiente do ciclo continuam vindo só do refinamento determinístico (placeholder e achados do angr).
+
+O LUMEN relata dois riscos que essas recomendações devem considerar:
+- **Forçar o desvio sem tratar a causa** faz a execução avançar e falhar logo depois. Isso acontece, por exemplo, quando a causa real é uma dependência ausente.
+- **Vários pontos de decisão em sequência** que exigem mudanças independentes no ambiente tornam a ativação difícil. É mais um motivo para o ciclo iterativo do MalVerse, que trata uma condição por vez.
 
 ### Controle de contexto
 
 Os logs são pré-processados (remoção de ruído) e divididos em blocos antes do envio ao LLM. Quando o contexto se aproxima do limite, o LLM fecha o relatório parcial e uma nova rodada começa levando o resumo acumulado.
+
+### Escolha dos modelos
+
+O LUMEN comparou 12 modelos. A combinação dos três melhores acionou comportamento em 15 de 22 amostras. O melhor modelo sozinho acionou 11. Modelos de pesos abertos (por exemplo, Qwen3 Coder) também tiveram bom desempenho e podem rodar localmente, o que evita enviar dados de amostras para terceiros. A definição dos modelos do MalVerse está em aberto.
 
 ## Critérios de parada e completude
 
@@ -288,7 +378,10 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
 - Não versione amostras de malware neste repositório.
 - A amostra original nunca é modificada. Toda execução usa uma cópia.
 - **Comportamento desconhecido permanece modelado como desconhecido ou inerte.** O framework não gera substitutos funcionais de bibliotecas nem qualquer artefato que habilite capacidades adicionais do malware. Placeholders apenas expõem a interface, registram chamadas e respondem de forma inerte.
-- Trate os logs como dados não confiáveis: o malware pode plantar texto para enganar o LLM (*prompt injection*). Por isso o LLM não toma decisões de execução.
+- Trate os logs, as strings e o código desmontado como dados não confiáveis: o malware pode plantar texto para enganar o LLM (*prompt injection*). Por isso:
+  - o conteúdo vindo da amostra entra no prompt delimitado e marcado como dado, nunca como instrução;
+  - toda saída do LLM é **candidata** e passa por verificação determinística;
+  - o LLM nunca executa comandos nem altera o ambiente; recomendações de ativação vão só para o relatório.
 
 ## Questões em aberto
 
@@ -296,7 +389,11 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
 - **Captura de chamadas:** dentro do placeholder ou por fora do processo (por exemplo, uprobes via eBPF), o que é mais resistente a interferência da amostra.
 - **Arquiteturas e formatos:** se a primeira versão cobre apenas x86-64 com ligação dinâmica ou também binários estáticos, ARM/MIPS e empacotados (UPX).
 - **Formato dos dados:** esquema das evidências, dos fatos do modelo de ambiente e dos artefatos placeholder.
-- **LLM e formato do relatório.**
+- **Cobertura de instruções executadas no Linux:** o LUMEN usa um "LBR por software" com breakpoints no Windows. No Linux, as opções incluem Intel PT (`perf`), DynamoRIO (`drcov`), modo usuário do QEMU ou breakpoints via `ptrace`. A escolha afeta o custo e a detectabilidade.
+- **Forçar desvios:** o LUMEN pode forçar o caminho oposto num ponto de decisão com um depurador. Falta decidir se o MalVerse permite isso, que não trata a causa e pode liberar comportamento que o ambiente não liberaria.
+- **Modelos e ensemble:** quais LLMs usar, quantos combinar e se haverá modelos de pesos abertos rodando localmente.
+- **Desmontagem para o contexto:** angr, Ghidra ou outra ferramenta, e se o contexto vai incluir código descompilado, que ajudou o LLM no estudo do ICMI'24.
+- **Formato do relatório.**
 
 ## Referências para estudo
 
@@ -323,6 +420,9 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
 
 ### LLMs aplicados
 
+- [LUMEN: A Systems Approach to LLM-Guided Activation of Hidden Behaviors in Malware](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.): LLM com contexto curado e verificação em camadas para localizar pontos de decisão e ativar comportamento escondido. **Base do papel do LLM neste projeto.** Código: [lumen-sandbox](https://github.com/kvalakuzhy-gatech/lumen-sandbox).
+- [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024): primeira comparação entre LLM e angr para contornar evasões.
+
 - [MaLAware](https://arxiv.org/html/2504.01145v1) (2025): LLMs para explicar o comportamento de malware a partir de relatórios do Cuckoo Sandbox.
 - [Context Contamination in LLM Analysis of Network Security Logs](https://arxiv.org/pdf/2607.14493) (2026, preprint): *prompt injection* em análise de logs com LLM.
 
@@ -342,6 +442,8 @@ A quantidade de amostras, as famílias de malware e os critérios definitivos de
 - [ ] Definir os critérios de seleção do dataset
 - [ ] Implementar o coletor de evidências e o diagnóstico da execução
 - [ ] Implementar o gerador de placeholders instrumentados
+- [ ] Implementar a síntese de contexto (desmontagem + cobertura + syscalls/chamadas ligadas às instruções)
+- [ ] Implementar a pré-seleção de alvos do angr com LLM e a verificação determinística
 - [ ] Integrar o angr à análise das dependências não resolvidas
 - [ ] Implementar o refinamento e a validação do modelo de ambiente
 - [ ] Definir o LLM e o formato do relatório
