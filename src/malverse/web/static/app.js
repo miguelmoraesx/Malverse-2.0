@@ -30,7 +30,7 @@ const PROV_HELP = {
   assumido: "Premissa: o ambiente foi preparado assim (pelo analista ou por uma mudança detectada).",
   desconhecido: "Sabemos que existe, mas não o que é. Ausência de observação não vira ausência de comportamento.",
 };
-const ORIGIN_LABEL = { interface: "interface", detectado: "detectado", run: "pela amostra", baseline: "estado inicial" };
+const ORIGIN_LABEL = { interface: "interface", detectado: "detectado", run: "durante a execução", baseline: "estado inicial" };
 const PID_COLORS = ["#3b5bdb", "#e8590c", "#2b8a3e", "#ae3ec9", "#1098ad", "#c2255c"];
 const MAX_ROWS = 2000;
 
@@ -115,7 +115,7 @@ function setHash() {
   location.hash = `#/s/${ui.sampleId}${tail}`;
 }
 function readHash() {
-  const m = location.hash.match(/^#\/s\/([0-9a-f]{12})(?:\/(RUN-\d+|modelo))?$/);
+  const m = location.hash.match(/^#\/s\/([0-9a-f]{12}|sim-[a-z0-9_-]+)(?:\/(RUN-\d+|modelo))?$/);
   ui.sampleId = m ? m[1] : null;
   ui.view = m && m[2] === "modelo" ? "model" : "runs";
   ui.runLabel = m && m[2] && m[2] !== "modelo" ? m[2] : ui.view === "model" ? ui.runLabel : null;
@@ -278,7 +278,7 @@ function renderMain() {
     main.replaceChildren(renderSample(), renderModel());
     return;
   }
-  main.replaceChildren(renderSample(), ui.run ? renderRun() : el("div", { class: "panel empty" }, "Escolha uma execução na tabela acima, ou clique em Executar."));
+  main.replaceChildren(renderSample(), ui.run ? renderRun() : el("div", { class: "panel empty" }, "Escolha uma execução na tabela acima."));
 }
 
 function renderWelcome() {
@@ -339,20 +339,20 @@ function renderSample() {
       el(
         "div",
         {},
-        el("div", { class: "panel-title" }, s.original_name, el("span", { class: s.allowed ? "pill ok" : "pill" }, s.allowed ? "no corpus" : "fora do corpus")),
+        el("div", { class: "panel-title" }, s.original_name, el("span", { class: s.allowed ? "pill ok" : "pill" }, s.simulated ? "simulado" : s.allowed ? "no corpus" : "fora do corpus")),
         el(
           "div",
           { class: "meta" },
           el("span", {}, "ID ", el("span", { class: "mono" }, s.id)),
-          el("span", { title: s.sha256 }, "SHA256 ", el("span", { class: "mono" }, short(s.sha256, 24) + "…")),
+          s.simulated ? null : el("span", { title: s.sha256 }, "SHA256 ", el("span", { class: "mono" }, short(s.sha256, 24) + "…")),
           el("span", {}, fmtSize(s.size)),
           el("span", {}, "registrada em " + fmtDate(s.created_at))
         )
       ),
-      el("div", { class: "run-controls" }, el("label", { class: "hint", style: "margin:0" }, "timeout (s)"), timeout, runBtn)
+      s.simulated ? null : el("div", { class: "run-controls" }, el("label", { class: "hint", style: "margin:0" }, "timeout (s)"), timeout, runBtn)
     ),
     viewSwitch(),
-    s.allowed
+    s.allowed || s.simulated
       ? null
       : el("div", { class: "callout info" }, "Esta amostra não está no corpus. Se você executar, a política vai recusar (status \"recusada\") e nada vai rodar. É a trava de segurança funcionando."),
     s.runs.length
@@ -370,8 +370,8 @@ function modelCell(r) {
   if (r.model_version === null || r.model_version === undefined) return "—";
   if (r.produced_version !== null && r.produced_version !== undefined)
     return el("span", { class: "mono", title: "rodou com esta versão do modelo e gerou a seguinte" }, `v${r.model_version} → `, el("b", {}, `v${r.produced_version}`));
-  if (r.status === "completed" || r.status === "timeout")
-    return el("span", { class: "mono muted", title: "sem fatos novos nesta run (um dos sinais de parada)" }, `v${r.model_version} · sem novidade`);
+  if (r.status === "completed" && r.collected_at)
+    return el("span", { class: "mono muted" }, `v${r.model_version} · sem nova versão`);
   return el("span", { class: "mono muted" }, `v${r.model_version}`);
 }
 
@@ -385,26 +385,82 @@ function viewSwitch() {
   );
 }
 
+const coverageLabel = { complete: "concluída", partial: "parcial", unavailable: "indisponível" };
+const transitionLabel = {
+  new: "novo", changed: "alterado", confirmed: "confirmado", contradicted: "contradição", unknown: "desconhecido",
+};
+
+function renderLearning(stats) {
+  const c = stats.counts;
+  if (!c) return null;
+  const counters = [
+    ["Novos", c.new], ["Confirmados", c.confirmed], ["Alterados", c.changed],
+    ["Contradições", c.contradicted], ["Desconhecidos no modelo", c.unknown],
+    ["Evidências úteis / total", `${c.evidence} / ${c.evidence_total}`],
+  ];
+  return el("div", {},
+    el("h2", {}, `Aprendizado · coleta ${coverageLabel[stats.coverage]}`),
+    el("div", { class: "tiles" }, counters.map(([k, v]) =>
+      el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)))),
+    stats.contradictions.map((x) => el("div", { class: "callout warn" },
+      `${x.subject} · ${x.attribute} · assumido ${x.before} → observado ${x.after} (fatos #${x.before_id} e #${x.after_id})`)),
+  );
+}
+
+function renderCompare(run) {
+  const candidates = ui.sample.runs.filter((r) =>
+    r.label !== run.label && r.collected_at && ["completed", "timeout"].includes(r.status));
+  if (!candidates.length || !ui.run.metrics.counts) return null;
+  const select = el("select", { "aria-label": "Execução para comparar" },
+    candidates.map((r) => el("option", { value: r.label }, r.label)));
+  select.value = (candidates.find((r) => r.seq < run.seq) || candidates[0]).label;
+  const result = el("div", { class: "comparison" });
+  const button = el("button", { class: "btn small ghost" }, "Comparar evidências");
+  select.addEventListener("change", () => result.replaceChildren());
+  button.addEventListener("click", async () => {
+    select.disabled = true;
+    try {
+      const path = `/api/samples/${run.sample_id}/compare/${select.value}/${run.label}`;
+      const diff = await busy(button, "comparando…", () => api("GET", path));
+      const env = diff.environment_changed === null ? "indeterminado" : diff.environment_changed ? "diferente" : "igual";
+      result.replaceChildren(
+        el("p", { class: "callout info" }, `Manifesto inicial ${env} · ${diff.common} evidências em comum. A comparação considera apenas o que foi registrado.`),
+        ...(diff.different_rules ? [el("p", { class: "callout warn" }, "As versões das regras de coleta ou ruído diferem.")] : []),
+        ...diff.runs.map((r) => el("div", {},
+          el("b", {}, `${r.label} · ${r.only.length} exclusivas · coleta ${coverageLabel[r.coverage]}`),
+          el("ul", {}, r.only.map((e) => el("li", {},
+            el("code", {}, e.subject), " · ", e.kind,
+            Object.keys(e.detail).length ? " · " + JSON.stringify(e.detail) : "",
+            el("div", { class: "hint" }, e.lines.join(", "))))))),
+      );
+    } catch (e) { fail(e); }
+    finally { select.disabled = false; }
+  });
+  return el("div", {}, el("div", { class: "filters" }, el("label", {}, "Comparar com", select), button), result);
+}
+
+function factHistory(f) {
+  const body = el("div", { class: "history" });
+  const details = el("details", {}, el("summary", {}, "Histórico e linhas do trace"), body);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || body.childElementCount) return;
+    const version = ui.model.version;
+    const q = new URLSearchParams({ subject: f.subject, domain: f.domain, attribute: f.attribute });
+    try {
+      const entries = await api("GET", `/api/samples/${f.sample_id}/history?${q}`);
+      body.replaceChildren(...entries.filter((row) => row.version <= version).map((row) => el("div", {},
+        el("b", {}, `v${row.version} · ${row.run_label || row.env_origin || "simulado"} · #${row.id}`),
+        el("div", {}, `${row.value ?? "?"} · ${row.provenance} · ${transitionLabel[row.transition]}`),
+        row.lines.map((l) => el("pre", {}, `${l.trace_file}:${l.line_no}  ${l.raw_line}`)),
+      )));
+    } catch (e) { fail(e); }
+  });
+  return details;
+}
+
 function renderRun() {
   const { run, summary, lines, truncated } = ui.run;
-  const errors = lines.filter((l) => l.errno).length;
-
-  // Comparação com a execução anterior da mesma amostra: o que mudou?
-  const idx = ui.sample.runs.findIndex((r) => r.label === run.label);
-  const prev = idx >= 0 ? ui.sample.runs[idx + 1] : null;
-  let change = null;
-  if (prev && (prev.exit_code !== run.exit_code || prev.status !== run.status)) {
-    change = el(
-      "div",
-      { class: "callout info" },
-      `Mudou em relação à ${prev.label}: `,
-      el("b", {}, `${STATUS_LABEL[prev.status]} / exit ${prev.exit_code ?? "—"}`),
-      " → ",
-      el("b", {}, `${STATUS_LABEL[run.status]} / exit ${run.exit_code ?? "—"}`),
-      ". O ambiente ou o binário mudou entre as execuções."
-    );
-  }
-
+  const errors = summary.errors;
   const tiles = [
     ["Código de saída", run.exit_code ?? "—"],
     ["Sinal", run.term_signal || "—"],
@@ -420,20 +476,20 @@ function renderRun() {
         "ul",
         { class: "enoent" },
         summary.enoent.map((p) => {
-          const inEnv = p.startsWith(envPrefix) && !p.slice(envPrefix.length).includes("/");
+          const inEnv = !ui.sample.simulated && p.startsWith(envPrefix) && !p.slice(envPrefix.length).includes("/");
           return el(
             "li",
             { class: inEnv ? "env" : "" },
             el("span", { class: "mono" }, p),
             !inEnv
-              ? el("span", { class: "pill" }, "fora do ambiente simulado")
+              ? el("span", { class: "pill" }, ui.sample.simulated ? "trace importado" : "fora do ambiente simulado")
               : ui.state.env.some((f) => f.name === p.slice(envPrefix.length))
                 ? el("span", { class: "pill ok", title: "Criado depois desta execução. Execute de novo para ver o efeito." }, "já existe agora")
                 : el("button", { class: "btn small", onclick: () => openEnvDialog(p.slice(envPrefix.length), "") }, "Criar no ambiente")
           );
         })
       )
-    : el("p", { class: "empty" }, "Nenhum arquivo procurado deixou de ser encontrado.");
+    : el("p", { class: "empty" }, "Nenhum ENOENT registrado para esses caminhos.");
 
   const tabs = [
     ["trace", "Linha do tempo", lines.length],
@@ -470,7 +526,7 @@ function renderRun() {
     "section",
     { class: "panel" },
     el("div", { class: "panel-title" }, run.label, badge(run.status)),
-    el("p", { class: "hint", style: "margin:0" }, STATUS_HELP[run.status]),
+    el("p", { class: "hint", style: "margin:0" }, ui.sample.simulated ? "Trace importado. Nenhum binário foi executado." : STATUS_HELP[run.status]),
     run.diagnosis ? el("div", { class: "callout diag" }, el("b", {}, "Diagnóstico: "), run.diagnosis) : null,
     run.model_version !== null && run.model_version !== undefined
       ? el(
@@ -479,17 +535,18 @@ function renderRun() {
           `Rodou com o modelo v${run.model_version}. `,
           ui.run.produced_version !== null
             ? el("span", {}, "Gerou a ", el("b", {}, `v${ui.run.produced_version}`), ". ")
-            : run.status === "completed" || run.status === "timeout"
+            : ui.run.metrics.coverage === "complete"
               ? el("span", {}, "Sem fatos novos nesta run (um dos sinais de parada). ")
-              : el("span", {}, "Não gera fatos: a execução não aconteceu de fato. "),
+              : el("span", {}, "Sem conclusão sobre convergência. "),
           el("button", { class: "btn small ghost", onclick: () => showView("model") }, "Abrir o modelo")
         )
       : null,
     run.error ? el("div", { class: "callout " + (run.status === "refused" ? "warn" : "bad") }, run.error) : null,
-    change,
+    renderLearning(ui.run.metrics),
+    renderCompare(run),
     el("div", { class: "tiles" }, tiles.map(([k, v]) => el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, String(v))))),
     el("h2", {}, "Arquivos procurados e não encontrados (ENOENT)"),
-    el("p", { class: "hint" }, "O binário tentou abrir estes caminhos e eles não existiam. Os que ficam dentro do ambiente simulado você pode criar e executar de novo."),
+    el("p", { class: "hint" }, ui.sample.simulated ? "Caminhos do cenário importado." : "As consultas a estes caminhos retornaram ENOENT. Você pode criar arquivos no ambiente e executar de novo."),
     enoent,
     tabBar,
     body
@@ -687,14 +744,14 @@ readHash();
 refresh().catch(fail);
 
 // ---------------- modelo do ambiente ----------------
-const factKey = (f) => `${f.domain}|${f.subject}|${f.attribute}`;
+const factKey = (f) => JSON.stringify([f.domain, f.subject, f.attribute]);
 
 function provBadge(f) {
   return el("span", { class: `prov p-${f.provenance}`, title: PROV_HELP[f.provenance] }, PROV_LABEL[f.provenance]);
 }
 
 function factSource(f) {
-  if (f.simulated) return el("span", { class: "pill sim", title: "Escrito à mão em corpus/simulado/ para validar a estrutura (Q10). Não é evidência." }, "SIMULADO");
+  if (f.simulated && !f.run_label) return el("span", { class: "pill sim", title: "Dado simulado. Sem execução nativa." }, "SIMULADO");
   if (f.source_kind === "run" && f.run_label)
     return el(
       "button",
@@ -706,7 +763,7 @@ function factSource(f) {
       `${f.run_label} · ${f.trace_line_ids.length} linha(s)`
     );
   if (f.source_kind === "env_change")
-    return el("span", { class: "sub" }, f.env_origin === "run" ? `ambiente, pela amostra (${f.run_label})` : `ambiente (${ORIGIN_LABEL[f.env_origin] || "?"})`);
+    return el("span", { class: "sub" }, f.env_origin === "run" ? `ambiente, durante a execução (${f.run_label})` : `ambiente (${ORIGIN_LABEL[f.env_origin] || "?"})`);
   return "—";
 }
 
@@ -799,9 +856,10 @@ function renderModel() {
                   f.value === null ? el("i", { class: "muted" }, "desconhecido") : f.value,
                   before ? el("div", { class: "before" }, `antes: ${before.value ?? "desconhecido"} (${PROV_LABEL[before.provenance]})`) : null,
                   f.note ? el("div", { class: "note" }, f.note) : null,
-                  f.noise ? el("div", { class: "note" }, "ruído do loader/libc") : null
+                  f.noise ? el("div", { class: "note" }, "ruído do loader/libc") : null,
+                  factHistory(f)
                 ),
-                el("td", {}, provBadge(f)),
+                el("td", {}, f.simulated && f.source_kind === "run" ? el("span", { class: "pill sim" }, "trace simulado") : provBadge(f)),
                 el("td", { class: "src" }, factSource(f))
               );
             })

@@ -3,7 +3,7 @@
 Toda mudança em data/env/ vira uma linha em env_changes, com a origem:
 - interface: feita pela CLI (`malverse env`) ou pela interface web;
 - detectado: feita fora da ferramenta (p.ex. pelo shell), vista no início de uma run;
-- run: feita DURANTE uma run. É atribuída à amostra, nunca ao analista (A2);
+- run: feita DURANTE uma run. A autoria depende do trace;
 - baseline: o primeiro estado visto. Não gera fato assumido (B3).
 """
 
@@ -109,7 +109,7 @@ def _sync(conn, config: Config, origin: str, run_id=None, current_run_id=None) -
 
     Devolve o digest do manifesto atual. Uma mudança "detectada" enquanto outra run está em
     andamento não é registrada: ela pode ser da amostra, e a sincronização do fim daquela run
-    vai atribuí-la à run (A2).
+    vai registrar a janela da mudança (A2).
     """
     current = manifest(config)
     if origin == "detectado" and active_run(conn, current_run_id) is not None:
@@ -181,7 +181,7 @@ def delete(conn: sqlite3.Connection, config: Config, name: str) -> dict:
     return {"name": name}
 
 
-def read(config: Config, name: str, limit: int = 64 * 1024) -> str:
+def read(config: Config, name: str, limit: int = MAX_FILE) -> str:
     validate_name(name)
     path = config.env_dir / name
     try:
@@ -193,7 +193,13 @@ def read(config: Config, name: str, limit: int = 64 * 1024) -> str:
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise ValueError(f"{name} não é um arquivo regular: não é lido")
-        return f.read(limit).decode("utf-8", errors="replace")
+        data = f.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("arquivo grande demais para edição integral")
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError("arquivo não é texto UTF-8 válido para edição") from e
 
 
 def changes(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:

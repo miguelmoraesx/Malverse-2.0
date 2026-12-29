@@ -56,7 +56,7 @@ def test_collect_real_config_check_trace(tmp_path):
     assert missing["/etc/ld.so.preload"].noise
     assert missing["/etc/ld.so.preload"].noise_reason
 
-    libs = {e.subject: e for e in _by_kind(evs, "library_loaded")}
+    libs = {e.subject: e for e in _by_kind(evs, "library_opened")}
     assert "libc.so.6" in libs and not libs["libc.so.6"].noise
 
     end = _by_kind(evs, "execution_end")
@@ -71,7 +71,10 @@ def test_collect_relative_written_file_in_current_layout():
         _lines(
             f'1.0 openat(AT_FDCWD<{RUN}/work>, "output.txt", O_WRONLY|O_CREAT|O_TRUNC, 0666)'
             f" = 3<{RUN}/work/output.txt>",
+            f'1.01 write(3<{RUN}/work/output.txt>, "ok", 2) = 2',
+            f"1.02 close(3<{RUN}/work/output.txt>) = 0",
             f'1.1 openat(AT_FDCWD<{RUN}/work>, "{ENV}/a.conf", O_RDONLY) = 3<{ENV}/a.conf>',
+            f'1.15 read(3<{ENV}/a.conf>, "x", 1024) = 1',
             "1.2 +++ exited with 0 +++",
         ),
         RUN,
@@ -116,7 +119,7 @@ def test_library_search_failures_are_noise_when_found_later():
         RUN,
         ENV,
     )
-    assert [e.subject for e in _by_kind(evs, "library_loaded")] == ["libfoo.so.1"]
+    assert [e.subject for e in _by_kind(evs, "library_opened")] == ["libfoo.so.1"]
     (missing,) = _by_kind(evs, "library_missing")
     assert missing.subject == "libbar.so" and not missing.noise
     # nada de .so vira fato de sistema de arquivos
@@ -210,7 +213,10 @@ def test_written_then_read_keeps_both_accesses():
     evs = evidence.collect(
         _lines(
             f'1.0 openat(AT_FDCWD<{RUN}/work>, "f", O_WRONLY|O_CREAT, 0644) = 3<{RUN}/work/f>',
+            f'1.01 write(3<{RUN}/work/f>, "x", 1) = 1',
+            f"1.02 close(3<{RUN}/work/f>) = 0",
             f'1.1 openat(AT_FDCWD<{RUN}/work>, "f", O_RDONLY) = 3<{RUN}/work/f>',
+            f'1.2 read(3<{RUN}/work/f>, "x", 4096) = 1',
         ),
         RUN,
         ENV,
@@ -231,3 +237,72 @@ def test_strace_escapes_in_paths_are_decoded():
         ENV,
     )
     assert {e.subject for e in evs} == {"<env>/café.conf", '<env>/a"b'}
+
+
+def test_open_close_is_not_io_and_reused_fd_has_a_new_path():
+    evs = evidence.collect(
+        _lines(
+            '1.0 openat(AT_FDCWD, "/a", O_WRONLY) = 3',
+            "1.1 close(3) = 0",
+            '1.2 write(3, "x", 1) = 1',
+            '1.3 openat(AT_FDCWD, "/b", O_RDWR) = 3',
+            '1.4 read(3, "", 10) = 0',
+            '1.5 write(3, "abc", 3) = 2',
+        ),
+        RUN,
+        ENV,
+    )
+    assert not _by_kind(evs, "file_read")
+    (write,) = _by_kind(evs, "file_written")
+    assert (write.subject, write.line_ids, write.detail) == ("/b", [6], {"bytes_written": 2})
+    assert _by_kind(evs, "io_empty")[0].line_ids == [5]
+
+
+def test_same_fd_of_different_pids_and_annotated_paths():
+    events = [
+        (101, '1.0 open("/a", O_RDONLY) = 3'),
+        (102, '1.1 open("/b", O_RDONLY) = 3'),
+        (101, '1.2 read(3, "x", 1) = 1'),
+        (102, '1.3 read(3, "y", 1) = 1'),
+        (101, '1.4 read(3</c>, "z", 1) = 1'),
+    ]
+    evs = evidence.collect(
+        [(i, parse_line(x, pid, i)) for i, (pid, x) in enumerate(events, 1)], RUN, ENV
+    )
+    assert [(e.subject, e.line_ids) for e in _by_kind(evs, "file_read")] == [
+        ("/a", [3]),
+        ("/b", [4]),
+        ("/c", [5]),
+    ]
+
+
+def test_split_call_keeps_both_references_and_last_outcome_wins():
+    evs = evidence.collect(
+        _lines(
+            '1.0 access("/x", F_OK) = -1 ENOENT (No such file or directory)',
+            '1.1 access("/x", F_OK) = 0',
+            '1.2 openat(AT_FDCWD, "/x", O_RDONLY <unfinished ...>',
+            "1.3 <... openat resumed>) = -1 ENOENT (No such file or directory)",
+        ),
+        RUN,
+        ENV,
+    )
+    assert evs[-1].kind == "file_missing"
+    assert {3, 4}.issubset(evs[-1].line_ids)
+
+
+def test_pending_connection_and_denied_library():
+    evs = evidence.collect(
+        _lines(
+            '1.0 connect(3, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 EINPROGRESS (Operation now in progress)',
+            '1.1 access("/lib/libx.so", F_OK) = 0',
+            '1.2 openat(AT_FDCWD, "/lib/libx.so", O_RDONLY) = -1 EACCES (Permission denied)',
+            '1.3 openat(AT_FDCWD, "/x/liby.so", O_RDONLY) = -1 ENOENT (No such file or directory)',
+            '1.4 openat(AT_FDCWD, "/lib/liby.so", O_RDONLY) = -1 EACCES (Permission denied)',
+        ),
+        RUN,
+        ENV,
+    )
+    assert not _by_kind(evs, "library_missing") and not _by_kind(evs, "library_opened")
+    assert len(_by_kind(evs, "library_error")) == 2
+    assert evidence.facts_for(_by_kind(evs, "connect_attempt")[0])[0].value == "pendente"

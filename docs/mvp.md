@@ -2,6 +2,8 @@
 
 > **Status:** em construção, por meio de um "grill híbrido". As perguntas que os documentos do projeto já respondem foram respondidas com a fonte citada. As que nenhum documento responde são decididas com a equipe, uma por vez. Este registro é a base para escrever o código do MVP.
 
+> **Atualização do MVP-1.1** — As decisões abaixo registram o histórico do projeto. O [guia de aprendizado](aprendizado.md) descreve o coletor v2 e os novos comandos. Agora cada workspace reserva uma execução nativa por vez e a atribuição de uma escrita à amostra depende do trace.
+
 ## Objetivo do MVP
 
 Provar o funcionamento essencial do sistema com o mínimo de código: receber um ELF, executá-lo com `strace`, registrar amostra, execução e logs em SQLite, e organizar o que foi observado no modelo de evidências e no modelo de ambiente. A ideia central é que no início se sabe quase nada sobre o binário e as informações vão sendo adquiridas a cada execução.
@@ -180,7 +182,7 @@ O primeiro veredito do `code-reviewer` foi **mudanças solicitadas**, com 4 bloq
 - Os fatos `sugerido_simbolico` são simulados (`corpus/simulado/*.json`), não vêm do angr.
 - Um fato assumido só entra no modelo das amostras que já citaram o caminho. Mudanças feitas por uma amostra em `data/env/` só entram no modelo dela.
 - Runs de um banco do MVP-0 não são coletadas retroativamente.
-- Duas runs ao mesmo tempo: uma escrita em `data/env/` é atribuída à run que fizer primeiro a sincronização final.
+- A autoria de mudanças externas sem evidência correspondente no trace permanece indeterminada.
 - Nomes com caracteres fora de `[A-Za-z0-9._-]` em `data/env/` são registrados, mas não podem ser editados ou apagados pela CLI/web.
 - O coletor cobre `open*`/`stat*`/`access*`, `clone`/`fork`, `setsid`, `execve`, `connect`, `uname`/`sysinfo`. Fica de fora: `sendto` (DNS/UDP), `unlink`/`rename`, variáveis de ambiente.
 

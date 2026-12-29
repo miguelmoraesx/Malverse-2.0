@@ -16,6 +16,20 @@ compilar corpus → registrar amostra → executar → coletar evidências → a
 
 O guia completo (conceitos, comandos, interface, banco, segurança, testes e solução de problemas) está em **[`docs/mvp-guia.md`](docs/mvp-guia.md)**.
 
+### Comparar execuções e acompanhar o aprendizado
+
+É possível testar o ciclo sem compilar ou executar um ELF. Os dois JSONs abaixo criam um cenário simulado separado das amostras nativas.
+
+```bash
+uv run malverse import-run corpus/traces/ausente.json
+uv run malverse import-run corpus/traces/presente.json
+uv run malverse metrics sim-config
+uv run malverse history sim-config '<env>/config.conf' --attribute existência
+uv run malverse compare sim-config RUN-001 RUN-002
+```
+
+O [guia de aprendizado](docs/aprendizado.md) explica as métricas, as contradições entre premissas e observações, o formato dos traces e a exportação em JSON.
+
 ### O que ele faz
 
 1. **Registra** um ELF: SHA256 e cópia somente leitura. Registrar não executa.
@@ -74,7 +88,7 @@ uv run malverse run $ID                                        # RUN-002  comple
 uv run malverse model $ID --version 1                          # versões antigas continuam consultáveis
 uv run malverse simulate $ID                                   # fatos simulados da execução simbólica
 uv run malverse serve                                          # interface web em http://127.0.0.1:8765
-uv run pytest -q                                               # 101 testes
+uv run pytest -q
 ```
 
 Os dados ficam em `./data/` (ou em `$MALVERSE_HOME`), fora do Git.
@@ -89,6 +103,10 @@ Os dados ficam em `./data/` (ou em `$MALVERSE_HOME`), fora do Git.
 | `malverse show <id> [RUN-NNN]` | mostra a amostra e as runs, ou os detalhes de uma run |
 | `malverse model <id> [--version N] [--noise] [--real]` | mostra o modelo de ambiente e o que é novo em cada versão |
 | `malverse env set/rm/ls` | gerencia o ambiente simulado (`data/env/`) |
+| `malverse import-run <arquivo.json>` | importa uma execução virtual, sem executar um ELF |
+| `malverse metrics <id> [RUN-NNN]` | calcula novos fatos, confirmações, alterações, contradições, lacunas e evidências |
+| `malverse history <id> <sujeito>` | mostra cada afirmação e as linhas de origem |
+| `malverse compare <id> RUN-A RUN-B` | compara as evidências de duas execuções da mesma amostra |
 | `malverse simulate <id>` | carrega os fatos simulados de `corpus/simulado/` |
 | `malverse serve [--port N]` | abre a interface web local |
 

@@ -2,6 +2,8 @@
 
 > Este documento explica como o MVP-1 transforma uma execução em conhecimento. A base (amostras, runs, strace, SQLite) está em [`mvp0-arquitetura.md`](mvp0-arquitetura.md). As decisões e o porquê de cada uma estão em [`mvp.md`](mvp.md).
 
+Veja também [Aprendizado entre execuções](aprendizado.md) para consultar o histórico dos fatos e comparar os traces.
+
 ## Em uma frase
 
 Cada execução gera **evidências** ligadas às linhas do trace. As evidências geram **fatos** sobre o ambiente que o binário espera, e cada fato tem sua **proveniência**. Os fatos se acumulam numa sequência de **versões do modelo**: a v0 é vazia ("ainda não sabemos quase nada"), e uma nova versão só nasce quando aprendemos algo.
@@ -26,7 +28,7 @@ flowchart LR
 |---|---|---|
 | Coletor | Lê as `trace_lines` de uma run e agrupa em evidências. Toda evidência guarda os ids das linhas que a sustentam | `evidence.py` |
 | Fatos | Cada evidência vira 1 ou 2 fatos `observado`, e às vezes um `desconhecido` junto | `evidence.facts_for` |
-| Ambiente | Mudanças em `data/env/` viram fatos `assumido`, ou `observado` se quem mudou foi a própria amostra | `environment.py`, `model.apply_env_change` |
+| Ambiente | A preparação gera premissas. O manifesto posterior registra o estado observado com autoria verificada à parte | `environment.py`, `model.apply_env_change` |
 | Simulado | Fatos `sugerido_simbolico` escritos à mão, no lugar do angr | `model.load_simulated` |
 | Versão | Recalcula a visão. Se o conjunto de fatos (sem ruído) mudou, cria a versão N+1 | `model._maybe_version` |
 | Diagnóstico | Uma frase determinística sobre a run. Nunca diz "nenhum comportamento" | `evidence.diagnose` |
@@ -102,7 +104,7 @@ flowchart TD
     C -->|"primeira vez que o<br/>ambiente é lido"| BL["baseline<br/>(nenhum fato)"]
     C -->|"malverse env set /<br/>interface web"| IF["interface → assumido<br/>'preparado pelo analista'"]
     C -->|"antes da run, feita<br/>por fora (shell)"| DT["detectado → assumido<br/>'feita fora da ferramenta'"]
-    C -->|"durante a run"| RN["run → observado<br/>'pela própria amostra'"]
+    C -->|"durante a run"| RN["run → estado observado<br/>autoria depende do trace"]
 
     classDef ok fill:#efe,stroke:#575
     classDef as fill:#fff4e6,stroke:#d9480f

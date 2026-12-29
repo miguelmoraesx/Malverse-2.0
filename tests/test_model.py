@@ -9,7 +9,7 @@ import pytest
 from conftest import CORPUS_SRC, requires_isolation
 from test_hardening import FakeExecutor, allowed_sample  # noqa: F401 (fixture)
 
-from malverse import db, environment, model, runs, samples
+from malverse import db, environment, learning, model, runs, samples
 from malverse.config import load_config
 
 SIMULADO = CORPUS_SRC / "simulado"
@@ -130,6 +130,8 @@ def test_sample_writes_to_env_are_never_assumed(conn, cfg, allowed_sample):
     facts = _facts(conn, allowed_sample.id)
     marker = facts[("sistema_arquivos", "<env>/marker", "existência")]
     assert marker["provenance"] == "observado"
+    assert "Autoria indeterminada" in marker["note"]
+    assert marker["evidence_id"] is None
     assert not [f for f in facts.values() if f["provenance"] == "assumido"]
     row = _row(conn, r)
     assert row["env_before"] != row["env_after"]
@@ -401,3 +403,22 @@ def test_immediate_refuses_to_commit_callers_pending_transaction(conn):
         with db.immediate(conn):
             pass
     conn.rollback()
+
+
+@requires_isolation
+def test_compare_config_with_content_and_empty_file(conn, cfg, built_corpus):
+    sid = _submit(conn, cfg, "config_check")
+    environment.put(conn, cfg, "config_check.conf", b"modo=teste")
+    full = _run(conn, cfg, sid)
+    environment.put(conn, cfg, "config_check.conf", b"")
+    empty = _run(conn, cfg, sid)
+    assert full.exit_code == empty.exit_code == 0
+    diff = learning.compare(conn, sid, full.label, empty.label)
+    assert diff["environment_changed"] is True
+    assert [
+        next(e["detail"]["bytes_read"] for e in side["only"] if "bytes_read" in e["detail"])
+        for side in diff["runs"]
+    ] == [10, 0]
+    history = learning.history(conn, sid, "<env>/config_check.conf", "acesso")
+    assert [f["value"] for f in history] == ["lido", "leitura de 0 bytes"]
+    assert all("read(" in f["lines"][0]["raw_line"] for f in history)

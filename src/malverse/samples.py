@@ -21,6 +21,11 @@ class SampleNotFound(LookupError):
     pass
 
 
+def is_simulated(sample_id: str) -> bool:
+    """IDs do corpus são hexadecimais. Cenários têm um namespace próprio."""
+    return sample_id.startswith("sim-")
+
+
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 

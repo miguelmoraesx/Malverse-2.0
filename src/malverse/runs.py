@@ -11,7 +11,7 @@ Ordem de uma run:
    falha é falha do ambiente (executor_error), não resultado do binário;
 8. (MVP-1) antes de executar, data/env/ é sincronizado (mudanças feitas por fora viram fatos
    assumidos) e a versão do modelo em vigor é registrada; depois, o que mudou em data/env/
-   durante a run é atribuído à run; por fim, o coletor gera evidências, fatos, o diagnóstico
+   durante a run fica registrado sem presumir autoria. O coletor gera fatos, diagnóstico
    e, se o conjunto de fatos mudou, uma nova versão do modelo.
 """
 
@@ -26,7 +26,7 @@ import sqlite3
 import stat
 from pathlib import Path
 
-from malverse import __version__, corpus, environment, model, samples
+from malverse import __version__, corpus, db, environment, model, samples
 from malverse.config import Config
 from malverse.evidence import _first_quoted  # mesma decodificação de escapes do coletor
 from malverse.executor import Executor, ExecutorError, LocalStraceExecutor
@@ -96,17 +96,56 @@ _UPDATABLE = {
 _TRACE_FILE = re.compile(r"^trace\.\d+$")
 
 
-def _update(conn: sqlite3.Connection, run_id: int, **fields) -> None:
+def _write_fields(conn: sqlite3.Connection, run_id: int, **fields) -> None:
     unknown = set(fields) - _UPDATABLE
     if unknown:
         raise ValueError(f"colunas não atualizáveis: {sorted(unknown)}")
     cols = ", ".join(f"{k} = ?" for k in fields)
+    conn.execute(f"UPDATE runs SET {cols} WHERE id = ?", (*fields.values(), run_id))
+
+
+def _update(conn: sqlite3.Connection, run_id: int, **fields) -> None:
     with conn:
-        conn.execute(f"UPDATE runs SET {cols} WHERE id = ?", (*fields.values(), run_id))
+        _write_fields(conn, run_id, **fields)
 
 
 def _get_by_id(conn: sqlite3.Connection, run_id: int) -> Run:
     return _from_row(conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
+
+
+def next_label(conn, sample_id):
+    seq = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM runs WHERE sample_id = ?", (sample_id,)
+    ).fetchone()[0]
+    return seq, f"RUN-{seq:03d}"
+
+
+def store_lines(conn, run_id, all_lines):
+    conn.executemany(
+        "INSERT INTO trace_lines (run_id, trace_file, line_no, pid, ts, kind, name, args_raw,"
+        " retval, errno, errno_desc, unfinished, resumed, raw_line, parser_version)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                run_id,
+                name,
+                t.line_no,
+                t.pid,
+                t.ts,
+                t.kind.value,
+                t.name,
+                t.args_raw,
+                t.retval,
+                t.errno,
+                t.errno_desc,
+                int(t.unfinished),
+                int(t.resumed),
+                t.raw_line,
+                PARSER_VERSION,
+            )
+            for name, t in all_lines
+        ],
+    )
 
 
 def execute(
@@ -125,15 +164,13 @@ def execute(
     timeout = config.timeout_s if timeout_s is None else timeout_s
     sample = samples.get(conn, sample_id)
 
-    seq = (
-        conn.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM runs WHERE sample_id = ?", (sample.id,)
-        ).fetchone()[0]
-        + 1
-    )
-    label = f"RUN-{seq:03d}"
-    run_dir = config.runs_dir / sample.id / label
-    with conn:
+    if samples.is_simulated(sample_id):
+        raise ValueError("cenário simulado não possui executável, use import-run")
+    with db.immediate(conn):
+        if environment.active_run(conn):
+            raise RuntimeError("há uma execução em andamento neste workspace")
+        seq, label = next_label(conn, sample.id)
+        run_dir = config.runs_dir / sample.id / label
         cur = conn.execute(
             "INSERT INTO runs (label, sample_id, seq, status, run_dir, timeout_s, executor,"
             " tool_version, kernel, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -153,13 +190,28 @@ def execute(
     run_id = cur.lastrowid
 
     def finish(status: RunStatus, **fields) -> Run:
-        _update(conn, run_id, status=status.value, ended_at=samples.now(), **fields)
+        # Publica o término e o modelo juntos. A próxima run deve ler a versão já coletada.
+        with db.immediate(conn):
+            _write_fields(conn, run_id, status=status.value, ended_at=samples.now(), **fields)
+            if "diagnosis" not in fields:
+                conn.execute("SAVEPOINT ingest")
+                try:
+                    model.ingest_run(conn, config, run_id)
+                except Exception as e:
+                    # Uma coleta incompleta não pode publicar fatos nem apagar o resultado.
+                    conn.execute("ROLLBACK TO ingest")
+                    _write_fields(
+                        conn,
+                        run_id,
+                        diagnosis=f"coleta de evidências falhou: {type(e).__name__}: {e}",
+                    )
+                conn.execute("RELEASE ingest")
         return _get_by_id(conn, run_id)
 
     try:
-        _execute(conn, config, sample, run_dir, executor, timeout, run_id, finish)
+        return _execute(conn, config, sample, run_dir, executor, timeout, run_id, finish)
     except Exception as e:
-        finish(RunStatus.EXECUTOR_ERROR, error=f"{type(e).__name__}: {e}")
+        return finish(RunStatus.EXECUTOR_ERROR, error=f"{type(e).__name__}: {e}")
     except BaseException as e:
         finish(
             RunStatus.EXECUTOR_ERROR,
@@ -167,12 +219,6 @@ def execute(
             diagnosis="interrompida: falha do ambiente de análise, nada se conclui sobre o binário",
         )
         raise
-    # A coleta nunca muda o status da run: se falhar, fica registrada no diagnóstico.
-    try:
-        model.run_ingest(conn, config, run_id)
-    except Exception as e:
-        _update(conn, run_id, diagnosis=f"coleta de evidências falhou: {type(e).__name__}: {e}")
-    return _get_by_id(conn, run_id)
 
 
 def _execute(conn, config, sample, run_dir: Path, executor, timeout, run_id, finish) -> Run:
@@ -212,7 +258,7 @@ def _execute(conn, config, sample, run_dir: Path, executor, timeout, run_id, fin
         try:
             res = executor.run(binary, work_dir, evidence_dir, timeout)
         finally:
-            # O que mudou em data/env/ DURANTE a run é da amostra, nunca do analista (A2).
+            # A comparação dos manifestos só estabelece o intervalo da mudança.
             _update(conn, run_id, env_after=environment.sync(conn, config, "run", run_id))
     except (ExecutorError, OSError) as e:
         return finish(RunStatus.EXECUTOR_ERROR, error=str(e))
@@ -235,31 +281,7 @@ def _execute(conn, config, sample, run_dir: Path, executor, timeout, run_id, fin
             for t in parse_trace_file(trace):
                 all_lines.append((trace.name, t))
     with conn:
-        conn.executemany(
-            "INSERT INTO trace_lines (run_id, trace_file, line_no, pid, ts, kind, name, args_raw,"
-            " retval, errno, errno_desc, unfinished, resumed, raw_line, parser_version)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    run_id,
-                    name,
-                    t.line_no,
-                    t.pid,
-                    t.ts,
-                    t.kind.value,
-                    t.name,
-                    t.args_raw,
-                    t.retval,
-                    t.errno,
-                    t.errno_desc,
-                    int(t.unfinished),
-                    int(t.resumed),
-                    t.raw_line,
-                    PARSER_VERSION,
-                )
-                for name, t in all_lines
-            ],
-        )
+        store_lines(conn, run_id, all_lines)
 
     lines = [t for _, t in all_lines]
     root = find_root_pid(lines)
@@ -331,7 +353,20 @@ def summary(conn: sqlite3.Connection, run_id: int) -> dict:
         path = _first_quoted(args) if name in _PATH_CALLS else None
         if path and path not in enoent:
             enoent.append(path)
+    for (raw,) in conn.execute(
+        "SELECT t.args_raw FROM evidence e JOIN evidence_lines l ON l.evidence_id=e.id"
+        " JOIN trace_lines t ON t.id=l.trace_line_id"
+        " WHERE e.run_id=? AND e.kind='file_missing' AND t.unfinished=1",
+        (run_id,),
+    ):
+        path = _first_quoted(raw)
+        if path and path not in enoent:
+            enoent.append(path)
     return {
+        "errors": conn.execute(
+            "SELECT COUNT(*) FROM trace_lines WHERE run_id=? AND errno IS NOT NULL", (run_id,)
+        ).fetchone()[0],
+        "lines": sum(kinds.values()),
         "syscalls": kinds.get("syscall", 0),
         "signals": kinds.get("signal", 0),
         "unparsed": kinds.get("unparsed", 0),

@@ -4,6 +4,8 @@
 > Detalhes de arquitetura com diagramas: [`mvp0-arquitetura.md`](mvp0-arquitetura.md) (execução) e [`mvp1-modelo.md`](mvp1-modelo.md) (evidências e modelo).
 > Decisões e revisões: [`mvp.md`](mvp.md). Plano completo de módulos: [`modulos.md`](modulos.md).
 
+Veja também o [guia de aprendizado entre execuções](aprendizado.md), com o experimento offline, métricas, histórico, contradições e comparação.
+
 ## Sumário
 
 1. [A ideia em uma frase](#1-a-ideia-em-uma-frase)
@@ -47,7 +49,7 @@ compilar corpus → registrar amostra → executar → coletar evidências → a
 | Guarda execuções e cada linha do trace no SQLite | Execução simbólica com angr: as sugestões simbólicas são **simuladas** |
 | Transforma o trace em evidências ligadas às linhas de origem | Bibliotecas placeholder (o coletor já detecta biblioteca ausente) |
 | Mantém um modelo de ambiente com fatos, proveniência e versões | Ciclo automático: quem muda o ambiente entre runs é o analista |
-| Registra quem mudou o ambiente (analista, shell ou a própria amostra) | LLM |
+| Registra mudanças do ambiente e a evidência de escrita quando disponível | LLM |
 | Diagnóstico determinístico de cada execução | VM descartável |
 | CLI e interface web local, sobre o mesmo banco | |
 
@@ -167,7 +169,7 @@ Para cada execução nasce uma run (RUN-001, RUN-002…). A ordem:
    - **filhos que fizeram `setsid`:** o `--kill-on-exit` do strace;
    - **Ctrl-C, SIGTERM ou SIGHUP:** a CLI converte o sinal e o executor mata a árvore;
    - **SIGKILL no próprio MalVerse:** o `PR_SET_PDEATHSIG` faz o kernel matar o strace.
-7. **Ambiente depois:** sincroniza `data/env/` de novo. O que mudou **durante** a run é atribuído à amostra, nunca ao analista.
+7. **Ambiente depois:** sincroniza `data/env/` de novo. Mudanças nesse intervalo conservam a origem `run`. A confirmação de escrita pela amostra depende do trace.
 8. **Trace:** cada arquivo `trace.<pid>` é interpretado linha a linha e gravado em `trace_lines`. Linhas que o parser não entende ficam como `unparsed`, com o texto bruto.
 9. **Status:** o código de saída e o sinal vêm do trace do processo raiz, não do retorno do strace. Se o próprio `execve` do binário falhou, a falha é do ambiente (`executor_error`), não do binário.
 
@@ -184,8 +186,9 @@ O coletor (`evidence.py`) lê as `trace_lines` e agrupa em evidências. Cada evi
 
 | Evidência | Vem de |
 |---|---|
-| `file_missing`, `file_read`, `file_written`, `file_present`, `file_error` | `open*`, `stat*`, `access*`, `readlink*` |
-| `library_loaded`, `library_missing` | aberturas de arquivos `*.so` |
+| `file_missing`, `file_opened`, `file_present`, `file_error` | `open*`, `stat*`, `access*`, `readlink*` |
+| `file_read`, `file_written`, `io_empty`, `io_error` | leitura ou escrita, com resultado e referência ao descritor |
+| `library_opened`, `library_present`, `library_error`, `library_missing` | aberturas e consultas a arquivos `*.so` |
 | `process_spawned`, `thread_spawned`, `session_created`, `program_executed` | `clone`, `fork`, `setsid`, `execve` |
 | `connect_attempt` | `connect` (endereço, porta, resultado) |
 | `system_query` | `uname`, `sysinfo` |
@@ -250,6 +253,10 @@ Todos os comandos aceitam `--workspace <pasta>`. O padrão é `$MALVERSE_HOME`, 
 | `malverse env set <nome> --text T` ou `--file F` | Cria ou altera um arquivo em `data/env/` (vira fato assumido) |
 | `malverse env rm <nome>` | Apaga um arquivo do ambiente |
 | `malverse env ls` | Lista o ambiente e as últimas mudanças, com a origem |
+| `malverse import-run <arquivo.json>` | Importa uma execução virtual com trace por PID |
+| `malverse metrics <id> [RUN-NNN] [--json]` | Calcula o aprendizado por execução |
+| `malverse history <id> <sujeito> [--attribute A] [--domain D] [--json]` | Consulta o histórico e as linhas de origem |
+| `malverse compare <id> RUN-A RUN-B [--noise] [--json]` | Compara evidências |
 | `malverse simulate <id>` | Carrega `corpus/simulado/<nome>.json` como `sugerido_simbolico` |
 | `malverse serve [--port 8765] [--no-browser]` | Abre a interface web em `http://127.0.0.1:8765` |
 
@@ -266,14 +273,14 @@ uv run malverse serve            # abre o navegador em http://127.0.0.1:8765
 4. **Ambiente simulado:** criar, editar e apagar arquivos, com as últimas mudanças e a origem de cada uma.
 
 **Painel da amostra, visão "Execuções":**
-- a tabela de runs com status, exit, duração, modelo (`v0 → v1`, ou "sem novidade") e diagnóstico;
+- a tabela de runs com status, exit, duração, modelo e diagnóstico;
 - o botão ▶ Executar.
 
 **Painel da run:**
 - o diagnóstico e a linha "Rodou com o modelo vN; gerou a vM";
 - cartões com exit, sinal, duração, processos, syscalls e quantas syscalls deram erro;
 - os arquivos com ENOENT, com o botão "Criar no ambiente";
-- o aviso do que mudou em relação à run anterior;
+- as métricas de aprendizado e a comparação com uma execução da mesma amostra escolhida pelo analista;
 - abas: linha do tempo do trace (busca, "só com erro", filtro por PID), stdout, stderr e proveniência (comando exato, hash executado, versões).
 
 **Visão "Modelo do ambiente · vN":**
@@ -346,7 +353,9 @@ Todos ficam em `src/malverse/`:
 | `evidence.py` | trace → evidências → fatos, e o diagnóstico |
 | `noise.py` | lista versionada do que é ruído do loader e da libc |
 | `model.py` | fatos, versões, diferença entre versões, fatos simulados |
-| `environment.py` | `data/env/`: manifesto, sincronização, quem mudou o quê |
+| `environment.py` | manifesto e sincronização do ambiente |
+| `learning.py` | histórico, métricas de aquisição, contradições e comparação |
+| `replay.py` | importação de execuções simuladas em JSON |
 | `cli.py` | comandos do terminal |
 | `web/server.py`, `web/static/` | interface web: API local, HTML, CSS e JavaScript |
 
@@ -355,8 +364,8 @@ Todos ficam em `src/malverse/`:
 1. **Nada é apagado.** Os fatos só se acumulam, e triggers do banco recusam UPDATE e DELETE. Por isso dá para ver qualquer versão antiga.
 2. **Falha da ferramenta não é comportamento do binário.** `executor_error` e `refused` não geram fatos.
 3. **Não ter visto não significa não existir.** O diagnóstico nunca diz "nenhum comportamento"; um timeout é "possivelmente incompleto".
-4. **Palpite não esconde observação.** Fatos simulados não podem usar os atributos do coletor (`existência`, `acesso`, `conexão`…).
-5. **O ambiente sabe quem o mudou.** Se a própria amostra escreve em `data/env/`, o fato fica como observado da amostra, nunca como preparado pelo analista. Enquanto uma run está em andamento, ninguém mais pode mudar o ambiente.
+4. **Palpite não esconde observação.** Sugestões manuais do comando `simulate` não podem usar os atributos do coletor (`existência`, `acesso`, `conexão`…).
+5. **A autoria exige evidência.** O manifesto registra o estado final. A CLI e a web recusam mudanças durante uma execução nativa. Mudanças externas sem escrita correspondente no trace ficam com autoria indeterminada.
 6. **Os fatos são determinísticos.** Nada de pid, descritor ou horário no sujeito ou no valor. Assim, runs iguais dão fatos iguais e o modelo converge.
 7. **Links simbólicos em `data/env/` nunca são seguidos.** Eles são registrados, mas nunca lidos.
 
@@ -375,7 +384,7 @@ O modelo de ameaça completo está em [`mvp.md`](mvp.md#modelo-de-ameaça-do-mvp
 ## 15. Testes
 
 ```bash
-uv run pytest -q          # 101 testes
+uv run pytest -q
 uv run ruff check src tests
 uv run ruff format src tests
 ```
@@ -390,6 +399,7 @@ uv run ruff format src tests
 | `test_cli_e2e.py` | a CLI de ponta a ponta |
 | `test_evidence.py` | coletor, normalização de caminhos, ruído, diagnóstico |
 | `test_model.py` | schema v2, só acréscimo, versões, ambiente, simulado, **aceite do ciclo completo**, convergência |
+| `test_learning.py` | histórico, métricas, contradições, importação offline e comparação |
 | `test_web.py` | API, token, Host, upload recusado na execução, modelo pela web |
 
 Os testes de integração rodam o corpus de verdade com `strace` e `unshare`. Se essas ferramentas faltarem, esses testes são pulados (`skip`).
@@ -412,7 +422,7 @@ Os testes de integração rodam o corpus de verdade com `strace` e `unshare`. Se
 **Limites atuais:**
 - O coletor não cobre `sendto` (DNS/UDP), `unlink`/`rename` nem variáveis de ambiente (o strace não mostra o `getenv`).
 - Um fato *assumido* só entra no modelo das amostras que já citaram aquele caminho.
-- Com duas runs ao mesmo tempo, uma escrita em `data/env/` é atribuída à run que fizer primeiro a sincronização final.
+- Cada workspace aceita uma execução nativa de cada vez.
 - Nomes de arquivo fora de `[A-Za-z0-9._-]` em `data/env/` são registrados, mas não podem ser editados pela CLI ou pela web.
 
 **Próximos passos** (conforme o README e [`modulos.md`](modulos.md)):

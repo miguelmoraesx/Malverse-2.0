@@ -23,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from malverse import corpus, db, environment, model, runs, samples
+from malverse import corpus, db, environment, learning, model, runs, samples
 from malverse.config import Config
 
 MAX_UPLOAD = 64 * 1024 * 1024
@@ -124,7 +124,8 @@ class Api:
     def sample(self, conn: sqlite3.Connection, sample_id: str) -> dict:
         s = samples.get(conn, sample_id)
         rows = conn.execute(
-            "SELECT r.label, r.status, r.exit_code, r.term_signal, r.error, r.started_at,"
+            "SELECT r.label, r.seq, r.collected_at, r.status, r.exit_code, r.term_signal,"
+            " r.error, r.started_at,"
             " r.duration_s, r.model_version, r.diagnosis, v.version AS produced_version"
             " FROM runs r LEFT JOIN model_versions v ON v.run_id = r.id AND v.cause_kind = 'run'"
             " WHERE r.sample_id = ? ORDER BY r.seq DESC",
@@ -137,6 +138,7 @@ class Api:
             "size": s.size,
             "created_at": s.created_at,
             "allowed": corpus.is_allowed(conn, s.sha256),
+            "simulated": samples.is_simulated(s.id),
             "runs": [dict(r) for r in rows],
             "model_version": model.current_version(conn, s.id),
         }
@@ -147,7 +149,8 @@ class Api:
         lines = [
             dict(x)
             for x in conn.execute(
-                "SELECT pid, ts, kind, name, args_raw, retval, errno, errno_desc, raw_line"
+                "SELECT id, trace_file, line_no, pid, ts, kind, name, args_raw, retval,"
+                " errno, errno_desc, raw_line"
                 " FROM trace_lines WHERE run_id = ? ORDER BY ts, id LIMIT ?",
                 (r.id, MAX_LINES + 1),
             )
@@ -156,6 +159,7 @@ class Api:
             "run": row,
             "produced_version": model.produced_version(conn, r.id),
             "summary": runs.summary(conn, r.id),
+            "metrics": learning.metrics(conn, sample_id, label),
             "stdout": _read_text(row["stdout_path"]),
             "stderr": _read_text(row["stderr_path"]),
             "lines": lines[:MAX_LINES],
@@ -174,7 +178,7 @@ class Api:
             "version": version,
             "latest": vs[-1]["version"],
             "facts": model.view(conn, s.id, version, include_noise=noise_on, real_only=real),
-            "diff": model.diff(conn, s.id, version, include_noise=noise_on),
+            "diff": model.diff(conn, s.id, version, include_noise=noise_on, real_only=real),
             "domains": model.DOMAIN_LABELS,
             "simulated_available": model.simulated_file(conn, s.id, self.simulated_src) is not None,
         }
@@ -213,7 +217,12 @@ class Api:
             timeout = float(timeout)
             if not 0.1 <= timeout <= 600:
                 raise ApiError(HTTPStatus.BAD_REQUEST, "timeout deve ficar entre 0.1 e 600 s")
-        r = runs.execute(conn, self.config, sample_id, timeout_s=timeout)
+        if samples.is_simulated(sample_id):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "cenário simulado sem executável")
+        try:
+            r = runs.execute(conn, self.config, sample_id, timeout_s=timeout)
+        except RuntimeError as e:
+            raise ApiError(HTTPStatus.CONFLICT, str(e)) from e
         return {
             "label": r.label,
             "status": r.status.value,
@@ -272,6 +281,18 @@ def _route(api: Api, conn, method: str, parts: list[str], body: bytes, headers, 
         case "POST", ["samples", sid, "runs"]:
             payload = json.loads(body or b"{}")
             return HTTPStatus.OK, api.run(conn, sid, payload if isinstance(payload, dict) else {})
+        case "GET", ["samples", sid, "compare", first, second]:
+            return HTTPStatus.OK, learning.compare(
+                conn, sid, first, second, query.get("noise") == ["1"]
+            )
+        case "GET", ["samples", sid, "history"]:
+            return HTTPStatus.OK, learning.history(
+                conn,
+                sid,
+                query.get("subject", [None])[0],
+                query.get("attribute", [None])[0],
+                query.get("domain", [None])[0],
+            )
         case "GET", ["samples", sid, "model"]:
             return HTTPStatus.OK, api.model(conn, sid, query)
         case "POST", ["samples", sid, "simulate"]:

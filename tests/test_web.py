@@ -193,3 +193,38 @@ def test_lookup_errors_are_404(web, canary):
     assert status == 404 and "corpus" in err["error"]
     status, _ = web.req("GET", f"/api/samples/{s['id']}/model?version=9")
     assert status == 404
+
+
+def test_environment_edit_never_returns_partial_text(web):
+    data = b"a" * 65535 + "ç".encode() + b"b" * 4463
+    assert web.req("PUT", "/api/env/large.conf", body=data)[0] == 200
+    assert web.req("GET", "/api/env/large.conf")[1]["content"].encode() == data
+    path = web.workspace / "env" / "large.conf"
+    for raw in [b"\xff", b"a" * (1024 * 1024 + 1)]:
+        path.write_bytes(raw)
+        assert web.req("GET", "/api/env/large.conf")[0] == 400
+        assert path.read_bytes() == raw
+
+
+def test_web_history_metrics_comparison_and_virtual_run_refusal(web):
+    from malverse import db, replay
+
+    cfg = load_config(web.workspace)
+    conn = db.connect(cfg)
+    try:
+        for name in ("ausente", "presente"):
+            replay.import_run(conn, cfg, CORPUS_SRC / "traces" / f"{name}.json")
+    finally:
+        conn.close()
+    base = "/api/samples/sim-config"
+    assert web.req("POST", base + "/runs", body={})[0] == 400
+    assert web.req("GET", base + "/runs/RUN-002")[1]["metrics"]["counts"]["new"] == 3
+    assert (
+        web.req("GET", base + "/compare/RUN-001/RUN-002")[1]["runs"][0]["only"][0]["kind"]
+        == "file_missing"
+    )
+    q = urllib.parse.urlencode({"subject": "<env>/config.conf", "attribute": "existência"})
+    status, history = web.req("GET", base + "/history?" + q)
+    assert status == 200 and len(history) == 2 and history[0]["lines"][0]["line_no"] == 2
+    assert web.req("GET", base + "/history")[0] == 400
+    assert web.req("GET", base + "/model?real=1")[1]["diff"]["added"] == []

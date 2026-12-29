@@ -143,11 +143,19 @@ def versions(conn: sqlite3.Connection, sample_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def diff(conn: sqlite3.Connection, sample_id: str, version: int, include_noise=False) -> dict:
+def diff(
+    conn: sqlite3.Connection, sample_id: str, version: int, include_noise=False, real_only=False
+) -> dict:
     """O que a versão trouxe em relação à anterior: fatos novos e fatos que mudaram."""
-    after = {tuple(f[k] for k in _KEY): f for f in view(conn, sample_id, version, include_noise)}
+    after = {
+        tuple(f[k] for k in _KEY): f
+        for f in view(conn, sample_id, version, include_noise, real_only)
+    }
     before = (
-        {tuple(f[k] for k in _KEY): f for f in view(conn, sample_id, version - 1, include_noise)}
+        {
+            tuple(f[k] for k in _KEY): f
+            for f in view(conn, sample_id, version - 1, include_noise, real_only)
+        }
         if version > 0
         else {}
     )
@@ -251,18 +259,27 @@ def _content_value(sha: str | None) -> str:
 
 
 def _facts_from_run_env_changes(conn, run) -> None:
-    """Escritas da própria amostra em data/env/ durante a run: observado, nunca assumido (A2)."""
+    """O manifesto prova o estado final. Uma escrita no trace comprova participação."""
     for c in conn.execute(
         "SELECT * FROM env_changes WHERE origin = 'run' AND run_id = ? ORDER BY id", (run["id"],)
     ).fetchall():
-        note = f"{_ACTION_PT[c['action']]} pela própria amostra durante a {run['label']}"
+        subject = f"<env>/{c['name']}"
+        write = conn.execute(
+            "SELECT id FROM evidence WHERE run_id=? AND kind='file_written' AND subject=?",
+            (run["id"], subject),
+        ).fetchone()
+        note = f"{_ACTION_PT[c['action']]} durante a {run['label']}. "
+        note += (
+            "Escrita da amostra confirmada. O manifesto mostra o estado final."
+            if write
+            else "Autoria indeterminada."
+        )
         present = c["action"] != "deleted"
         for attr, value in (
             ("existência", "presente" if present else "ausente"),
             ("conteúdo", _content_value(c["sha256"])),
         ):
-            spec = evidence.FactSpec("sistema_arquivos", f"<env>/{c['name']}", attr, value,
-                                     "observado")  # fmt: skip
+            spec = evidence.FactSpec("sistema_arquivos", subject, attr, value, "observado")
             _insert_fact(
                 conn,
                 run["sample_id"],
@@ -270,6 +287,7 @@ def _facts_from_run_env_changes(conn, run) -> None:
                 source_kind="env_change",
                 run_id=run["id"],
                 env_change_id=c["id"],
+                evidence_id=write["id"] if write else None,
                 note=note,
             )
 
@@ -300,7 +318,7 @@ def apply_env_change(conn, change_id: int) -> list[int]:
         r[0]
         for r in conn.execute(
             "SELECT DISTINCT sample_id FROM facts WHERE domain = 'sistema_arquivos'"
-            " AND subject = ? ORDER BY sample_id",
+            " AND subject = ? AND simulated=0 ORDER BY sample_id",
             (subject,),
         )
     ]
@@ -319,7 +337,7 @@ def apply_env_change(conn, change_id: int) -> list[int]:
     return created
 
 
-def ingest_run(conn, config: Config, run_id: int) -> int | None:
+def ingest_run(conn, config: Config, run_id: int, *, virtual_env: str | None = None) -> int | None:
     """Coleta as evidências de uma run, gera fatos, diagnóstico e talvez uma versão nova."""
     run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
     if run["collected_at"] is not None:
@@ -350,19 +368,27 @@ def ingest_run(conn, config: Config, run_id: int) -> int | None:
     ]
     unparsed = sum(1 for r in rows if r["kind"] == "unparsed")
     produces_facts = status in ("completed", "timeout")
-    evs = evidence.collect(lines, run["run_dir"], str(config.env_dir)) if produces_facts else []
+    simulated = samples.is_simulated(run["sample_id"])
+    env_dir = virtual_env if simulated else str(config.env_dir)
+    if simulated and not virtual_env:
+        raise ValueError("falta o caminho do ambiente virtual")
+    evs = evidence.collect(lines, run["run_dir"], env_dir) if produces_facts else []
     diagnosis = evidence.diagnose(status, run["exit_code"], run["term_signal"], evs, unparsed)
 
     # Arquivos de <env>/ que já existiam antes da run por preparação (M4): anotados.
-    prepared = {
-        r["name"]: r["origin"]
-        for r in conn.execute(
-            "SELECT name, origin FROM env_changes WHERE id IN"
-            " (SELECT MAX(id) FROM env_changes WHERE NOT (origin = 'run' AND run_id = ?)"
-            "  GROUP BY name) AND action != 'deleted'",
-            (run_id,),
-        )
-    }
+    prepared = (
+        {}
+        if simulated
+        else {
+            r["name"]: r["origin"]
+            for r in conn.execute(
+                "SELECT name, origin FROM env_changes WHERE id IN"
+                " (SELECT MAX(id) FROM env_changes WHERE NOT (origin = 'run' AND run_id = ?)"
+                "  GROUP BY name) AND action != 'deleted'",
+                (run_id,),
+            )
+        }
+    )
     for ev in evs:
         cur = conn.execute(
             "INSERT INTO evidence (run_id, kind, domain, subject, detail_json, noise,"
@@ -396,11 +422,14 @@ def ingest_run(conn, config: Config, run_id: int) -> int | None:
                 spec,
                 source_kind="run",
                 noise_flag=ev.noise,
+                simulated=simulated,
                 run_id=run_id,
                 evidence_id=ev_id,
                 note=note or spec.note,
             )
-    if produces_facts:
+    if simulated:
+        diagnosis = "SIMULADO · " + diagnosis
+    elif produces_facts:
         _facts_from_run_env_changes(conn, run)
     conn.execute(
         "UPDATE runs SET diagnosis = ?, collected_at = ? WHERE id = ?",

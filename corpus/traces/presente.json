@@ -1,0 +1,17 @@
+{
+  "scenario": "config",
+  "run_dir": "/demo/run",
+  "env_dir": "/demo/env",
+  "exit_code": 0,
+  "traces": {
+    "202": [
+      "2.0 execve(\"/demo/run/sample\", [\"sample\"], NULL) = 0",
+      "2.1 openat(AT_FDCWD, \"/demo/env/config.conf\", O_RDONLY) = 3</demo/env/config.conf>",
+      "2.2 read(3</demo/env/config.conf>, \"ok\", 4096) = 2",
+      "2.3 close(3</demo/env/config.conf>) = 0",
+      "2.4 openat(AT_FDCWD</demo/run/work>, \"output.txt\", O_WRONLY|O_CREAT, 0600) = 3</demo/run/work/output.txt>",
+      "2.5 write(3</demo/run/work/output.txt>, \"ok\", 2) = 2",
+      "2.6 +++ exited with 0 +++"
+    ]
+  }
+}

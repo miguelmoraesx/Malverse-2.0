@@ -1,0 +1,13 @@
+{
+  "scenario": "config",
+  "run_dir": "/demo/run",
+  "env_dir": "/demo/env",
+  "exit_code": 2,
+  "traces": {
+    "101": [
+      "1.0 execve(\"/demo/run/sample\", [\"sample\"], NULL) = 0",
+      "1.1 openat(AT_FDCWD, \"/demo/env/config.conf\", O_RDONLY) = -1 ENOENT (No such file or directory)",
+      "1.2 +++ exited with 2 +++"
+    ]
+  }
+}
