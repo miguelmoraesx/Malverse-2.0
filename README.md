@@ -1,6 +1,6 @@
 # MalVerse 2.0
 
-A hybrid framework for analyzing suspicious Linux binaries (ELF). It combines **native execution in an isolated environment**, **symbolic execution with [angr](https://angr.io/)** and a **model of the Linux environment** that is refined at each iteration. An LLM assists at bounded points of the flow: preselecting the decision points that symbolic execution should investigate, and drafting the reports. The LLM does not change the environment or the execution, and all of its output is checked by deterministic components.
+A hybrid framework for analyzing suspicious Linux binaries (ELF). It combines **native execution in an isolated environment**, **symbolic execution with [angr](https://angr.io/)** and a **model of the Linux environment** that is refined at each iteration. An LLM drives the loop at bounded points: it proposes what the environment lacks (files, libraries implementing the API the binary expects) so the binary runs further, writes the angr scripts that explore its paths, and drafts the reports. The LLM never acts directly: deterministic components check, build, run and verify everything it proposes. The framework must be safe in two senses: safe to run, and reliable, revealing only behavior that is already in the binary.
 
 > **Status:** the MVP is implemented: `strace` execution without network, SQLite storage, evidence and an environment model with provenance and versions, a CLI and a web interface. It runs **only a benign synthetic corpus**. The full architecture, described from [Goal](#goal) onwards, is the research proposal and may still change.
 
@@ -135,13 +135,15 @@ The web interface listens only on `127.0.0.1`, requires a per-session token and 
 | [`docs/mvp.md`](docs/mvp.md) | decisions, threat model, reviews and known limits |
 | [`docs/modulos.md`](docs/modulos.md) | plan of every module of the full framework |
 
-The MVP **does not yet have** static analysis, real angr, placeholder libraries, an automatic loop, an LLM or a VM. Those are the next steps of the architecture described below.
+The MVP **does not yet have** static analysis, real angr, generated libraries, the automatic completion loop, attribution of operations to modules, an LLM or a VM. Those are the next steps of the architecture described below.
 
 ## Goal
 
-Understand what an ELF binary **needs** in order to run, **how it behaves** and **what it assumes** about the environment it runs in: libraries, files, processes, services and system settings. The findings are documented in a traceable report in which every claim points to the evidence that supports it.
+Understand what an ELF binary **needs** in order to run, **how it behaves** and **what it assumes** about the environment it runs in: libraries, files, processes, services and system settings. Then, with that environment completed, **reveal the paths the binary can take**, including the ones it does not take by default.
 
-MalVerse 2.0 is neither a malware detector nor a classifier. Deciding whether a sample is malicious is not the goal. The goal is to identify its execution requirements, its assumptions about the environment and its suspicious activities.
+The working hypothesis is: **if the binary contains a reachable malicious path, the binary is malicious.** Finding that path, even if it is not the default one, is enough to condemn the binary. The verdict is not a signature or a classifier: it is the path itself, with the evidence that it exists in the binary's own code.
+
+The findings are documented in a traceable report in which every claim points to the evidence that supports it.
 
 ## Context
 
@@ -154,12 +156,31 @@ MalVerse 2.0 is an independent implementation, built from scratch with current t
 The framework combines three approaches that **exchange information with each other**, instead of working as independent tools:
 
 1. **Native execution:** observes what the program really does in an isolated Linux VM.
-2. **Symbolic execution:** uses angr to examine the program's logic, its conditions and its data dependencies.
+2. **Symbolic execution:** uses angr to explore the program's paths, its conditions and its data dependencies.
 3. **Environment model:** keeps a representation of the Linux environment the program expects, and records what is known, what is missing and what is uncertain.
 
-Its central property is being **iterative**. The results of native execution guide the symbolic analysis, both update the environment model, and the updated model prepares the next controlled run.
+The analysis happens in **two phases**:
 
-An LLM acts as **support** between these approaches (see [Role of the LLM](#role-of-the-llm)). It prioritizes where symbolic execution should look, which reduces path explosion, and helps draft the reports. The deterministic components always decide and validate.
+- **Phase A, make it run.** Each run stops at something the environment lacks: a library, a file, a system condition. The LLM proposes what is missing (for example, an implementation of the library API the binary imports), deterministic checks validate it, the framework builds and injects it into the sandbox and runs again. Nothing in this loop is manual. It repeats until the run is no longer blocked by the environment.
+- **Phase B, explore.** Only after the execution has been "fixed", the LLM writes the angr script that says how to explore the binary: which decision points to target and which conditions to solve. angr's findings may point to a new environment condition that triggers a hidden path; that condition goes back through phase A.
+
+The LLM is an **active part** of the loop, but it never acts directly: it **proposes artifacts and scripts**, and the deterministic components decide whether they are applied, run them in isolation and verify the result (see [Role of the LLM](#role-of-the-llm)). Nothing the LLM produces counts as evidence by itself.
+
+## Safety in two senses
+
+The framework must be safe in **both** senses at all times:
+
+1. **Safe to run.** The real binary runs, together with libraries that make it work. That can enable real capabilities of the malware, so execution happens only in a disposable VM with no real network (see [Safety](#safety)).
+2. **Reliable result.** Every behavior attributed to the binary must already be in the binary. **We reveal behavior; we never inject it.** The libraries we create only complete the implementation of what the binary already wanted to do: the binary brings the arguments, we only finish the API it calls.
+
+The second sense is enforced by rules, not by trust in the LLM:
+
+- a generated artifact implements **only** the symbols the binary imports, and only the contract of that API;
+- a generated artifact passes a **deterministic policy** before being built (for example, no network, no process creation, no writes outside an allowed area, unless the API contract itself requires it, in which case the operation only runs with arguments passed by the binary);
+- every observed operation is **attributed to the module that issued it** (the binary, a system library or a generated artifact), through the call stack of each syscall;
+- an operation issued from inside a generated artifact on its own initiative **never counts** as behavior of the binary, and invalidates the artifact;
+- a verdict requires the malicious operation to be issued by the binary's code, or by a library call whose arguments the binary built;
+- every artifact is recorded with its hash, source, prompt and model, and enters the environment model as **assumed**, with the origin "generated".
 
 ## Architecture
 
@@ -170,43 +191,46 @@ ELF BINARY
 1. Sample manager             ID, SHA256, metadata, run history
     |
     v
-2. Static analysis            ELF format, symbols, dependencies, sections, strings
-    |
+2. Static analysis            ELF format, DT_NEEDED, imported symbols and versions,
+    |                         sections, strings
     v
-3. Environment model  <----------------------------------------------+
-    |                                                                |
-    v                                                                |
-4. Native execution           isolated VM: syscalls, files,          |
-    |                         processes, network, errors             |
-    v                                                                |
-5. Evidence collector         logs, errors, behavior, output,        |
-    |                         coverage of the executed code          |
-    v                                                                |
-6. Symbolic execution (angr)  [LLM] target preselection;             |
-    |                         paths, branch conditions,              |
-    v                         data dependencies, environment         |
-                              checks                                 |
-7. Model refinement           compares findings, identifies gaps,    |
-    |                         versions the model                     |
-    v                                                                |
-   Validation  --- more analysis needed? --- YES --------------------+
-    |
+3. Environment model  <------------------------------------------------+
+    |                                                                  |
+    v                                                                  |
+4. Native execution           isolated VM: syscalls with call stack,   |
+    |                         files, processes, network, errors        |
+    v                                                                  |
+5. Evidence collector         evidence, diagnosis, attribution of      |
+    |                         each operation to its module, coverage   |
+    v                                                                  |
+   Blocked by the environment? -- YES --> 6. Environment completion    |
+    |                                     [LLM] proposes the missing   |
+    NO                                    file or library (API);       |
+    |                                     policy check, build,         |
+    |                                     inject, record --------------+
+    v                                                                  |
+7. Path exploration (angr)    [LLM] writes the exploration script;     |
+    |                         restricted runner; findings verified     |
+    v                                                                  |
+8. Refinement and validation  compares findings, versions the model;   |
+    |                         new condition to trigger? -- YES --------+
     NO
     v
-8. Behavior analysis          suspicious acts, stages, confidence
+9. Behavior analysis          reachable malicious paths, attribution,
+    |                         verdict, confidence
     |                         [LLM] synthesis and report drafting
     v
 FINAL REPORT
 ```
 
-The points marked **[LLM]** are the only ones where a language model takes part. It is not a separate component: it works **inside** two existing components, and in both its output is checked by deterministic code.
+The points marked **[LLM]** are where a language model takes part. In all of them the LLM only produces a candidate (an artifact, a script or a text), and deterministic code checks it before it has any effect.
 
 ### Components
 
 1. **Sample manager:** assigns a unique ID, computes the SHA256, records the file metadata and keeps the sample's run history. The original sample is never changed.
-2. **Static analysis:** examines the binary without running it, with tools such as LIEF, `readelf`, `objdump` and `strings`. It identifies architecture and format, imported and exported symbols, required shared libraries (`DT_NEEDED`), ELF sections and relevant strings. This stage produces the initial environment model.
+2. **Static analysis:** examines the binary without running it, with tools such as LIEF, `readelf`, `objdump` and `strings`. It identifies architecture and format, imported and exported symbols with their versions, required shared libraries (`DT_NEEDED`), ELF sections and relevant strings. This stage produces the initial environment model and gives the LLM the interface it must complete.
 3. **Environment model:** a versioned representation of the environment the program expects (detailed in [Environment model](#environment-model)).
-4. **Native execution:** runs the binary in a disposable, strongly isolated Linux VM. Monitoring starts from `strace` and may be complemented by eBPF and `auditd`. It records system calls, file access, process creation, network communication attempts, execution errors and termination information. It also records **coverage** (which instructions were executed), which bounds where the decision points can be.
+4. **Native execution:** runs the binary in a disposable, strongly isolated Linux VM. Monitoring starts from `strace` (with the call stack of each syscall, `strace -k`) and may be complemented by eBPF and `auditd`. It records system calls, file access, process creation, network communication attempts, execution errors and termination information. It also records **coverage** (which instructions were executed), which bounds where the decision points can be.
 5. **Evidence collector:** organizes what was observed into structured records per run. Example:
 
    ```
@@ -219,21 +243,19 @@ The points marked **[LLM]** are the only ones where a language model takes part.
      - The process exited with an error.
 
    Evidence: syscall trace, loader error, exit code
-   Status:   incomplete run; missing dependency identified
+   Status:   blocked by the environment; missing dependency identified
    ```
 
-   This stage performs the **run diagnosis**. It checks architecture, dependencies, availability of shared libraries (`.so`), incompatibilities with the environment, startup failures and crashes, and it separates limitations of the analysis environment from behavior actually shown by the binary. Incomplete runs and evidence that could not be collected are recorded, without turning the absence of an observation into the absence of a behavior.
-6. **Symbolic execution:** uses angr and Claripy on the code related to the dependencies and conditions that native execution did not resolve. It does not walk the whole program, which also limits path explosion. It works in two steps:
-   - **Target preselection (LLM-assisted):** a *decision point* is an executed conditional branch that has a non-executed path and that may be hiding behavior (for example, `if (dlopen(...) == NULL) exit(1)`). A deterministic step builds a unified context: disassembled code, executed addresses marked, and each syscall/library call with its arguments and return value next to the instruction that issued it. The LLM returns ranked candidate decision points. A deterministic check discards or corrects invalid ones (details in [Role of the LLM](#role-of-the-llm)).
-   - **Analysis with angr:** the verified candidates are analyzed in priority order. angr analyzes relevant functions, branch conditions, data dependencies, use of return values and checks involving files, environment variables and system properties.
-   Symbolic findings are **analytical evidence**. They do not prove that a behavior would happen in native execution.
-7. **Model refinement and validation:** compares native observations with symbolic findings, identifies what remains unknown, updates the assumptions and produces a new model version. Validation confronts the updated model with new observations. Example:
+   This stage performs the **run diagnosis**: it checks architecture, dependencies, availability of shared libraries (`.so`), incompatibilities with the environment, startup failures and crashes, and separates limitations of the analysis environment from behavior actually shown by the binary. It also **attributes each operation to the module that issued it** (binary, system library or generated artifact). Incomplete runs and evidence that could not be collected are recorded, without turning the absence of an observation into the absence of a behavior.
+6. **Environment completion (LLM-driven):** when the diagnosis says the run is blocked by the environment, the LLM receives the gap (for example, `libexample.so` is missing), the interface the binary expects (imported symbols and versions) and the calling code, and proposes what is missing: a file with the expected content, an environment variable, or the source of a library that implements the API. The proposal passes the [two-sense rules](#safety-in-two-senses), is built in an isolated toolchain, injected into the sandbox, and the binary runs again. The framework checks whether the run advanced (a new diagnosis, new facts). Failed proposals are recorded and fed back to the LLM, up to an attempt budget.
+7. **Path exploration (angr):** runs only once the execution is no longer blocked by the environment. The LLM writes the angr exploration script for this binary: which decision points to target, which functions to model and which conditions to solve. A *decision point* is an executed conditional branch with a non-executed path that may hide behavior (for example, `if (check_env() != 0) exit(1)`). The script runs in a restricted runner with a time and state budget, and the targets it names must exist and have been executed (see [Role of the LLM](#role-of-the-llm)). Symbolic findings are **analytical evidence**: they do not prove that a behavior would happen in native execution until a run confirms it.
+8. **Refinement and validation:** compares native observations with symbolic findings, identifies what remains unknown, updates the assumptions and produces a new model version. When angr shows that a hidden path depends on an environment condition (a file content, a return value), that condition becomes a new completion request for component 6, and the next run validates it. Example:
    - *native execution:* a dependency was reported as missing;
-   - *static analysis:* the executable imports functions from that dependency;
-   - *symbolic execution:* the calling code uses the return value in a condition;
-   - *environment model:* the dependency is missing and its semantics are unknown;
-   - *result:* the dependency and its unknown behavior are recorded as an environment requirement.
-8. **Behavior analysis:** consolidates the evidence into an understandable analysis. It covers execution behavior, file, process and network activity, environment dependencies, suspicious operations and **differences between observed and predicted behavior**. It assigns a confidence level to each finding. The LLM drafts the synthesis and the report, and a deterministic checker verifies the citations. LLM suggestions on how to trigger behaviors that are still hidden go into the report as **recommendations for the analyst**, without being applied automatically.
+   - *static analysis:* the executable imports `example_init` and `environment_check` from it;
+   - *environment completion:* the LLM implements both; the next run advances;
+   - *path exploration:* the return value of `environment_check()` decides whether a hidden function runs;
+   - *result:* the condition is recorded, completed in the environment and confirmed by a run.
+9. **Behavior analysis and verdict:** consolidates the evidence into an understandable analysis. It covers execution behavior, file, process and network activity, environment dependencies, suspicious operations and **differences between observed and predicted behavior**. It reports every **reachable malicious path**, with the condition that enables it and the evidence that the operation was issued by the binary's code, and from that the verdict. It assigns a confidence level to each finding. The LLM drafts the synthesis and the report, and a deterministic checker verifies the citations.
 
 ## Environment model
 
@@ -243,7 +265,7 @@ The environment model is one of the central components of the research. It repre
 ENVIRONMENT MODEL
 |
 +-- Libraries
-|     +-- available / missing
+|     +-- available / missing / generated
 |     +-- imported functions
 |     +-- unknown function semantics
 |
@@ -267,7 +289,7 @@ Each fact in the model records its **provenance**, distinguishing:
 
 - what was **observed** in native execution;
 - what **symbolic execution suggests**;
-- what was **assumed**;
+- what was **assumed** (prepared by the analyst or generated by the framework, with the origin recorded);
 - what remains **unknown**.
 
 The model is versioned. Each run records the model version it used.
@@ -281,49 +303,42 @@ START
 Compute the hash and register the sample
   |
   v
-Static analysis
-  |
-  v
-Create the initial environment model
+Static analysis, initial environment model
   |
   v
 Start the isolated VM (from the snapshot)
   |
   v
-Native execution  <------------------------------------------+
-  |                                                          |
-  v                                                          |
-Collect evidence and diagnose the run                        |
-  |                                                          |
-  v                                                          |
-Did the run end normally?                                    |
-  |-- YES --> analyze termination and collected evidence -+  |
-  |                                                       |  |
-  |-- NO / INCOMPLETE                                     |  |
-  v                                                       |  |
-Identify unresolved dependencies and conditions           |  |
-  |                                                       |  |
-  v                                                       |  |
-Analyze the relevant code with angr                       |  |
-  ([LLM] preselects targets; deterministic                |  |
-   check filters and corrects)                            |  |
-  |                                                       |  |
-  v                                                       |  |
-Compare symbolic findings with native observations        |  |
-  |                                                       |  |
-  v                                                       |  |
-Update and validate the environment model                 |  |
-  |                                                       |  |
-  v                                                       |  |
-More analysis needed? -- YES ---------------------------------+
-  |                                                       |
-  NO                                                      |
-  v                                                       |
-Consolidate the evidence  <-------------------------------+
+Native execution  <-------------------------------------------------+
+  |                                                                 |
+  v                                                                 |
+Collect evidence, diagnose and attribute each operation             |
+  |                                                                 |
+  v                                                                 |
+Blocked by the environment?                                         |
+  |-- YES --> [LLM] propose the missing file or library             |
+  |           policy check (two-sense rules) -- rejected? --> retry |
+  |           build, inject, record as assumed (generated) ---------+
+  |                                                                 |
+  NO (phase A done)                                                 |
+  v                                                                 |
+[LLM] write the angr exploration script                             |
+  |                                                                 |
+  v                                                                 |
+Run it in the restricted runner; verify the targets and findings    |
+  |                                                                 |
+  v                                                                 |
+Update and validate the environment model                           |
+  |                                                                 |
+  v                                                                 |
+Hidden path depends on a new condition? -- YES ---------------------+
+  |
+  NO
+  v
+Consolidate the evidence; reachable malicious paths; verdict
   |
   v
-Behavior analysis and final report
-([LLM] drafts; citations checked)
+Final report ([LLM] drafts; citations checked)
   |
   v
 END
@@ -333,39 +348,30 @@ END
 
 Consider a hypothetical executable `sample_001` that depends on a fictitious library `libexample.so`.
 
-1. **Static analysis:** the binary requires `libexample.so`, which does not exist in the analysis environment. The missing dependency is recorded.
-2. **First run (RUN-001):** the run fails because the dynamic loader cannot find `libexample.so`. Status: library loading failure.
-3. **Instrumented placeholder:** the framework generates a minimal library that:
-   - offers the required interface (library name and symbols);
-   - records which exported functions are invoked and with which arguments;
-   - behaves in an **inert and *fail-closed*** way;
-   - **does not implement** the functionality of the original library.
-
-   The placeholder is compiled as a test artifact, and its version (and hash) is recorded.
-4. **Second run (RUN-002):** the executable reaches the library interface. The instrumentation records the call to `example_init()` and its arguments. The function responds inertly.
-5. **Analysis with angr:** the LLM receives the calling code with the executed instructions marked and the call to `example_init()` annotated, and points to the branch that depends on the return value as a candidate decision point. After verification, the framework examines that code with angr. It checks where the function is called, how the arguments are built, where the return value is stored and which branches depend on it. Symbolic finding: *the return value of `example_init()` influences a conditional branch; the real semantics of the function are unknown.* The framework **does not presume** the correct implementation or the intended return value.
-6. **Update:** the placeholder and the model are updated with the new interface information. The placeholder stays inert, and the symbolic relation between the return value and the control flow is recorded.
-7. **Repetition:** the loop continues in the sequence native execution → evidence collection → symbolic analysis → model update → instrumented placeholder → next controlled run.
-8. **Dependency report:**
+1. **Static analysis:** the binary requires `libexample.so`, which does not exist in the analysis environment. It imports `example_init()` and `environment_check()` from it. The missing dependency is recorded.
+2. **First run (RUN-001):** the run fails because the dynamic loader cannot find `libexample.so`. Diagnosis: blocked by the environment, library missing.
+3. **Environment completion:** the LLM receives the gap, the imported symbols and the calling code, and proposes the source of a `libexample.so` that implements both functions according to what the binary expects (for example, `example_init()` returns a valid handle). The policy checks that the library exports only these symbols and performs no operation of its own. It is built, its hash and the prompt are recorded, and it enters the model as *assumed (generated)*.
+4. **Second run (RUN-002):** the executable gets past initialization. The trace shows every call to the library with its arguments, and every syscall with the module that issued it.
+5. **Path exploration:** the execution is no longer blocked, so the LLM writes an angr script targeting the branch that depends on `environment_check()`. angr shows that, when the function returns 1, the binary reaches a function that was never executed.
+6. **Refinement:** "`environment_check()` returns 1" becomes a new completion request. The LLM adjusts the generated library, the policy checks it again and RUN-003 runs.
+7. **Validation:** in RUN-003 the binary reaches the hidden function and, for example, opens a connection to an address it built itself. The attribution shows that `connect` was issued by the binary's code, with arguments the binary built. If the library had made that call on its own, the result would be discarded and the artifact rejected.
+8. **Report:**
 
    ```
    SAMPLE:    sample_001
-   LIBRARY:   libexample.so
+   LIBRARY:   libexample.so (generated, hash ..., prompt ...)
 
-   DISCOVERED FUNCTIONS:
-     1. example_init()
-        - invocation observed; arguments recorded
-        - return value used by the caller; dependencies on it identified
-        - real semantics unknown
-     2. environment_check()
-        - interface identified; invocation status recorded
-        - relations with the caller under analysis
+   REACHABLE PATHS:
+     1. default path: exits after the environment check
+     2. hidden path: requires environment_check() == 1
+        - reached in RUN-003
+        - connect(<address built by the binary>) issued by sample_001+0x4011f0
+        - arguments built by the binary; no operation issued by the library
 
    EVIDENCE SOURCES: static analysis, native execution,
-                     instrumented placeholder, symbolic execution
+                     generated library (with attribution), symbolic execution
 
-   FINAL STATUS: library interface partially understood;
-                 unknown functionality requires further analysis
+   VERDICT: malicious path reachable; behavior originates in the binary
    ```
 
 ### Research contribution
@@ -373,33 +379,37 @@ Consider a hypothetical executable `sample_001` that depends on a fictitious lib
 The main contribution is the **iterative discovery process**. At each iteration, the framework progressively learns:
 
 - which libraries the executable requires;
-- which functions it expects those libraries to provide;
+- which functions it expects those libraries to provide, and with which semantics;
 - which functions are actually invoked and with which arguments;
-- how return values influence the program's logic;
-- which control-flow conditions depend on the libraries' behavior;
+- how return values and the environment influence the program's logic;
+- which paths stay hidden by default and which conditions reveal them;
 - which parts of the interface remain unknown.
 
-The executable's dependency requirements are learned through repeated observation and symbolic analysis, without assuming that the required Linux environment is known in advance.
+The executable's requirements are learned through repeated observation, environment completion and symbolic analysis, without assuming that the required Linux environment is known in advance, and without injecting behavior that is not in the binary.
 
 ## Role of the LLM
 
-The use of the LLM follows [LUMEN](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.) and the earlier study by the same group, [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024). Both works show that:
+The use of the LLM builds on [LUMEN](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.) and the earlier study by the same group, [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024). Both works show that:
 
 - used naively, an LLM fails to locate the code that hides behavior. In the LUMEN example there were 83 answers without a hit, several pointing to instructions that are not even branches or that were never executed;
-- performance improves greatly when **deterministic tools prepare the context and check the output**, and when the LLM's role is **narrow and non-agentic**;
-- the LLM handles loops, data propagation through files or the OS, and values that depend on external knowledge better than angr, which are points where symbolic execution struggles. On the *logic bombs* benchmark by Xu et al., GPT-4o triggered 29 of 56 and angr 20 of 56. On the other hand, the LLM invents assumptions, which is why its answer must be validated by execution.
+- performance improves greatly when **deterministic tools prepare the context and check the output**;
+- the LLM handles loops, data propagation through files or the OS, and values that depend on external knowledge better than angr, which are points where symbolic execution struggles. On the *logic bombs* benchmark by Xu et al., GPT-4o triggered 29 of 56 and angr 20 of 56. On the other hand, the LLM invents assumptions, which is why its output must be validated by execution.
 
-LUMEN uses the LLM **instead of** path exploration. MalVerse 2.0 uses the LLM **to steer** symbolic execution. The LLM prioritizes the decision points, and angr precisely analyzes only those points.
+In MalVerse 2.0 the LLM has three roles:
+
+1. **Completing the environment** (component 6): proposing the files and libraries the binary needs, so that it runs further.
+2. **Steering symbolic execution** (component 7): writing the angr script that says how to explore the binary.
+3. **Drafting the report** (component 9).
 
 ### Principles
 
 Adapted from LUMEN's five principles:
 
-1. **Domain tools first:** disassembly, traces and coverage come from deterministic tools, and the LLM never analyzes the raw binary.
+1. **Domain tools first:** disassembly, traces, coverage and attribution come from deterministic tools, and the LLM never analyzes the raw binary.
 2. **Curated context:** the LLM receives only what is relevant to the task, with the sources already cross-referenced.
 3. **Diverse outputs:** several models and several answers reduce the impact of hallucinations.
-4. **Narrow, non-agentic scope:** the flow is fixed. The LLM does not choose tools or decide the next analysis steps.
-5. **Layered verification:** first the consistency of the answer with the input, then confirmation by re-execution.
+4. **The LLM proposes, the framework acts:** the LLM never runs commands or touches the sandbox. It returns artifacts, scripts or text; the framework checks, builds, runs and records them.
+5. **Layered verification:** first the policy and the consistency of the output with the input, then confirmation by re-execution, with attribution.
 
 ### Where the LLM comes in, phase by phase
 
@@ -409,58 +419,66 @@ Adapted from LUMEN's five principles:
 | 2. Static analysis | No | — | Everything |
 | 3. Environment model | No | — | Everything |
 | 4. Native execution | No | — | Everything |
-| 5. Evidence collector | No | — | Collection, diagnosis and **context synthesis** for component 6 |
-| 6. Symbolic execution: preselection | **Yes** | Rank candidate decision points and justify them | Check, correct or discard the candidates |
-| 6. Symbolic execution: angr | No | — | Analyzes the verified candidates |
-| 7. Refinement and validation | No | — | Model update, placeholder, re-execution and stop criteria |
-| 8. Behavior analysis and report | **Yes** | Synthesize, draft and recommend activations to the analyst | Check that every citation exists and matches the finding |
+| 5. Evidence collector | No | — | Collection, diagnosis, attribution and **context synthesis** for components 6 and 7 |
+| 6. Environment completion | **Yes** | Propose the missing file or library (API implementation) | Policy (two-sense rules), isolated build, injection, attribution in the next run, attempt budget |
+| 7. Path exploration | **Yes** | Write the angr exploration script | Targets must exist and have been executed; restricted runner with budget; findings validated by a run |
+| 8. Refinement and validation | No | — | Model update, completion requests, re-execution and stop criteria |
+| 9. Behavior analysis and report | **Yes** | Synthesize and draft | Verdict computed from attributed evidence; every citation must exist and match the finding |
 
-### Component 6: angr target preselection
+### Component 6: environment completion
+
+**Input:** the diagnosis of the run (what blocked it), the interface the binary expects (imported symbols, versions, `SONAME`), the calling code with the executed instructions marked, and the previous failed proposals, if any.
+
+**Output:** a structured proposal, for example:
+
+```json
+{ "kind": "library",
+  "soname": "libexample.so",
+  "exports": ["example_init", "environment_check"],
+  "source": "...C source...",
+  "rationale": "the caller stores the return value of example_init and dereferences it" }
+```
+
+**Deterministic check before building:**
+- the library exports exactly the symbols the binary imports from it, with the expected versions;
+- the source passes the policy: no network, no process creation, no writes outside an allowed area and no other operation that the API contract does not require; operations the contract requires (for example, a wrapper that writes a buffer to a descriptor) may only use arguments passed by the binary;
+- it builds in an isolated toolchain, without network;
+- its hash, source, prompt and model are recorded.
+
+**Check after running:** attribution in the next run confirms that no operation was issued by the library on its own initiative. Otherwise, the artifact is rejected and the run does not count as behavior of the binary.
+
+### Component 7: angr exploration script
 
 **Input:** a unified context, in the style of LUMEN's Listing 1, built by the evidence collector:
 
 ```
->>0040119a: call   dlopen
-    CALL: dlopen("libexample.so", RTLD_NOW)  RETURN: NULL
->>004011a0: test   rax, rax
->>004011a3: je     0x4011c0          <- executed; path not executed
-  004011a5: call   example_init       (never executed)
+>>0040119a: call   environment_check
+    CALL: environment_check()  RETURN: 0
+>>004011a0: test   eax, eax
+>>004011a2: je     0x4011c0          <- executed; path not executed
+  004011a4: call   hidden_function    (never executed)
 >>004011c0: mov    edi, 1
 >>004011c5: call   exit
 ```
 
 - `>>` marks the instructions that were executed in native execution.
-- Each syscall or library call appears with its arguments and return value right after the instruction that issued it. The link is made through the return address on the stack, for example with `strace -k`.
+- Each syscall or library call appears with its arguments and return value right after the instruction that issued it, linked through the call stack (for example, `strace -k`).
 - Functions with no candidate branch (executed and with a non-executed path) are dropped to save tokens. In LUMEN this cut token use by about 90%.
-- If the context does not fit, functions are grouped into segments (*first-fit bin packing*), each segment becomes a query, and the results are aggregated by confidence.
+- If the context does not fit, functions are grouped into segments (*first-fit bin packing*).
 
-**Prompt:** the system prompt holds the fixed instructions, with an analyst persona and step-by-step reasoning. The user message holds the segment's context. Temperature 0.
-
-**Output:** JSON with four fields per candidate:
-
-```json
-{ "address": "0x4011a3",
-  "purpose": "aborts if libexample.so does not load",
-  "confidence": 9,
-  "justification": "the return value of dlopen is tested and the false path calls exit" }
-```
+**Output:** an angr script written against a small, fixed API offered by the framework (load the binary with the current environment, choose targets, hook functions, set a budget, report the conditions found).
 
 **Deterministic check:**
-- The address must exist in the input.
-- If it points to an instruction that is not a branch, it is corrected to the conditional branch at the end of the same basic block.
-- The branch must have been **executed** and have a **non-executed** successor.
-- Candidates that fail are discarded.
-- Those that pass become angr targets, in order of confidence.
-- The candidate itself **does not enter the environment model**. Only angr's result does, as "suggested by symbolic execution". This way the model keeps its four provenance categories, and the LLM's guess never mixes with evidence.
+- the script runs in a restricted runner, with a time and state budget and no access outside its workspace;
+- every target address it names must exist, be a conditional branch, have been **executed** and have a **non-executed** successor; invalid targets are discarded;
+- the script's guesses do not enter the environment model; only angr's results do, as "suggested by symbolic execution", and they only become observations after a run confirms them.
 
-### Component 8: synthesis and report
+### Component 9: synthesis and report
 
-The LLM summarizes the evidence, explains the relations between findings and drafts the partial and final reports. Every finding must point to the evidence that supports it: a log line, a run record, an angr result or a model fact. A deterministic checker verifies that each citation exists.
+The LLM summarizes the evidence, explains the relations between findings and drafts the partial and final reports. Every finding must point to the evidence that supports it: a log line, a run record, an angr result, a generated artifact or a model fact. A deterministic checker verifies that each citation exists. The verdict is computed from the attributed evidence, not written by the LLM.
 
-The report may also contain **activation recommendations for the analyst**: what to change in the environment to reveal a behavior that is still hidden, such as creating an expected file or passing an argument. They appear separately from the findings, marked as LLM hypotheses, and are **never applied automatically**. Environment changes in the loop still come only from deterministic refinement (placeholder and angr findings).
-
-LUMEN reports two risks these recommendations must take into account:
-- **Forcing the branch without addressing the cause** makes the run advance and fail soon after. This happens, for example, when the real cause is a missing dependency.
+LUMEN reports two risks this loop must take into account:
+- **Forcing a branch without addressing the cause** makes the run advance and fail soon after, for example when the real cause is a missing dependency. That is why phase A comes before phase B.
 - **Several decision points in sequence** that require independent environment changes make activation hard. That is one more reason for MalVerse's iterative loop, which handles one condition at a time.
 
 ### Context control
@@ -475,16 +493,18 @@ LUMEN compared 12 models. The combination of the three best triggered behavior i
 
 The analysis loop ends when one of these conditions holds:
 
-- native execution finished and there are no unresolved dependencies or conditions to investigate;
+- the run is no longer blocked by the environment and there are no unresolved conditions or hidden paths left to investigate;
 - an iteration produced no new facts in the environment model;
+- the attempt budget for completing a given gap was exhausted (the gap is recorded as unresolved);
 - the maximum number of iterations was reached (to avoid loops).
 
 The report is considered complete when:
 
 - all collected evidence has been processed;
 - the report covers files, processes, network and persistence (even if the answer is "nothing observed");
-- the diagnosis, limitations and interruptions of the run have been recorded;
-- the discovered environment requirements and the points that remain unknown are documented;
+- the diagnosis, limitations and interruptions of the runs have been recorded;
+- every generated artifact used in a run is listed with its hash and provenance;
+- the discovered environment requirements, the reachable paths and the points that remain unknown are documented;
 - each finding points to the evidence that supports it.
 
 Completeness refers to processing and documenting the available evidence, not to a guarantee that every possible behavior of the binary was observed.
@@ -503,27 +523,29 @@ The number of samples, the malware families and the final selection criteria wil
 
 ## Safety
 
-**Native execution runs the real binary.** Treat every sample as dangerous.
+**Native execution runs the real binary, and the environment completion makes it run further.** Treat every sample, and every run with generated artifacts, as dangerous. See also [Safety in two senses](#safety-in-two-senses).
 
 - Run only in a disposable VM, with a snapshot, restored after each run.
 - No access to the real network. A container alone is not enough isolation.
 - No shared folders or credentials inside the VM.
 - Do not commit malware samples to this repository.
 - The original sample is never modified. Every run uses a copy.
-- **Unknown behavior stays modeled as unknown or inert.** The framework does not generate functional library substitutes or any artifact that enables additional malware capabilities. Placeholders only expose the interface, record calls and respond inertly.
+- **We reveal behavior; we never inject it.** Generated artifacts only complete the API the binary calls, pass a deterministic policy before being built, and every operation they issue on their own initiative invalidates them.
+- Generated artifacts are built in an isolated toolchain, without network, and are recorded with their hash and provenance.
 - Treat logs, strings and disassembled code as untrusted data: malware may plant text to mislead the LLM (*prompt injection*). Therefore:
   - content coming from the sample enters the prompt delimited and marked as data, never as instructions;
   - every LLM output is a **candidate** and goes through deterministic checks;
-  - the LLM never runs commands or changes the environment; activation recommendations go only to the report.
+  - the LLM never runs commands; the framework applies its proposals only after the checks.
 
 ## Open questions
 
-- **Placeholder's inert response:** which value the functions return (for example 0, -1 or `NULL`), and whether that value is fixed or may vary between iterations to observe other paths.
-- **Call capture:** inside the placeholder or from outside the process (for example uprobes via eBPF), whichever is more resistant to interference by the sample.
+- **Source of the API contract:** how the LLM learns what a missing library is supposed to do (symbol names, versions, headers of known libraries, the calling code), and how much semantics it may assume.
+- **Policy for generated artifacts:** which operations an API contract may legitimately require, and how the policy expresses that (allowlist per artifact, per symbol or per library family).
+- **Attribution technique:** `strace -k` call stacks, eBPF stack traces or uprobes on the generated library; which one is more robust against interference by the sample.
+- **What counts as malicious:** the list of operations that, once reached and attributed to the binary, condemn it (for example, connecting to a remote host, persistence, privilege escalation, destroying files).
 - **Architectures and formats:** whether the first version covers only dynamically linked x86-64 or also static binaries, ARM/MIPS and packed ones (UPX).
-- **Data format:** schema of the evidence, of the environment model facts and of the placeholder artifacts.
 - **Executed-instruction coverage on Linux:** LUMEN uses a "software LBR" with breakpoints on Windows. On Linux, options include Intel PT (`perf`), DynamoRIO (`drcov`), QEMU user mode or breakpoints via `ptrace`. The choice affects cost and detectability.
-- **Forcing branches:** LUMEN can force the opposite path at a decision point with a debugger. It is still to be decided whether MalVerse allows this, since it does not address the cause and may release behavior the environment would not.
+- **Forcing branches:** LUMEN can force the opposite path at a decision point with a debugger. MalVerse prefers to complete the environment so the binary takes the path by itself; it is still to be decided whether forcing is ever allowed, and how such a run would be marked.
 - **Models and ensemble:** which LLMs to use, how many to combine and whether there will be open-weight models running locally.
 - **Disassembly for the context:** angr, Ghidra or another tool, and whether the context will include decompiled code, which helped the LLM in the ICMI'24 study.
 - **Report format.**
@@ -571,16 +593,21 @@ The plan for the code modules, their dependencies and the development order is i
   - dynamic linking on Linux (loader, `DT_NEEDED`, symbol versioning, `dlopen`);
   - use of LLMs in malware and log analysis, including hallucination and *prompt injection*.
 - [x] MVP: `strace` execution without network, SQLite, evidence and an environment model with provenance and versions, CLI and web interface (see [Current MVP](#current-mvp-how-it-works-and-how-to-run-it))
-- [ ] Define the data schema. Evidence and environment model facts: done in the MVP. Placeholder artifacts: still missing.
+- [ ] Define the data schema. Evidence and environment model facts: done in the MVP. Generated artifacts: still missing.
 - [x] Implement the sample manager
-- [ ] Implement static analysis
-- [ ] Build the sandbox
+- [ ] Implement static analysis (#2)
+- [ ] Build the sandbox: disposable VM executor (#12)
 - [x] Collect the first logs with `strace` (synthetic corpus)
 - [ ] Define the dataset selection criteria
 - [x] Implement the evidence collector and the run diagnosis (first version, on top of `strace`)
-- [ ] Implement the instrumented placeholder generator
-- [ ] Implement context synthesis (disassembly + coverage + syscalls/calls linked to instructions)
-- [ ] Implement angr target preselection with an LLM and the deterministic check
-- [ ] Integrate angr into the analysis of unresolved dependencies
+- [x] Revise the specification with the advisor's decisions: LLM-driven environment completion, phases A and B, safety in two senses, verdict by reachable path
+- [ ] Benign corpus for missing libraries, hidden paths and rejected artifacts (#1)
+- [ ] Attribute each observed operation to the module that issued it (#3)
+- [ ] Implement the policy and the isolated build for generated artifacts (#4, #5)
+- [ ] Implement the automatic completion loop (first with a deterministic proposer, then with the LLM) (#6, #8)
+- [ ] Implement the LLM client (providers, versioned prompts, sample content as data, audit log) (#7)
+- [ ] Implement context synthesis (disassembly + coverage + syscalls/calls linked to instructions) (#9)
+- [ ] Implement LLM-written angr exploration scripts with the restricted runner and target verification (#10)
 - [ ] Implement refinement and validation of the environment model
-- [ ] Define the LLM and the report format
+- [ ] Define what counts as malicious and compute the verdict from attributed evidence (#11)
+- [ ] Define the report format

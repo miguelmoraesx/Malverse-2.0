@@ -186,6 +186,19 @@ O primeiro veredito do `code-reviewer` foi **mudanças solicitadas**, com 4 bloq
 - Nomes com caracteres fora de `[A-Za-z0-9._-]` em `data/env/` são registrados, mas não podem ser editados ou apagados pela CLI/web.
 - O coletor cobre `open*`/`stat*`/`access*`, `clone`/`fork`, `setsid`, `execve`, `connect`, `uname`/`sysinfo`. Fica de fora: `sendto` (DNS/UDP), `unlink`/`rename`, variáveis de ambiente.
 
+## Decisões do orientador (30/12/2026)
+
+Respostas às dúvidas sobre o papel da LLM. Elas mudam o desenho da arquitetura completa, não o MVP já implementado. O README e o [`modulos.md`](modulos.md) foram atualizados de acordo.
+
+| # | Decisão | O que muda |
+|---|---|---|
+| O1 | A LLM **completa o que falta** no ambiente, sem passo manual: se falta uma biblioteca, sugere a API, o framework compila, injeta na sandbox e a execução segue. | Sai o placeholder inerte e a regra "sugestões só para o relatório". Entram a fase A (fazer rodar) e os módulos `completion` e `artifact_policy`. |
+| O2 | A LLM também prioriza caminhos, **escrevendo o script do angr**, mas só **depois** de a execução estar corrigida. | A exploração simbólica vira a fase B. A LLM deixa de só ranquear pontos de decisão. |
+| O3 | Tudo precisa ser **seguro nos dois sentidos**: seguro de rodar e com resultado confiável. | VM descartável sem rede para qualquer execução com artefatos gerados; regras verificáveis para não atribuir ao binário algo que não está nele. |
+| O4 | Hipótese: se existe um caminho malicioso alcançável no binário, **o binário é malicioso**, mesmo que o caminho não seja o padrão. O comportamento precisa já estar no binário: nós só o revelamos e **não injetamos maliciosidade** pelas bibliotecas criadas. O binário traz os argumentos; nós só concluímos a implementação do que ele já queria fazer. | Veredito por caminho alcançável. Novo módulo `attribution`: cada operação é ligada ao módulo que a emitiu, e uma operação emitida por um artefato gerado por iniciativa própria o invalida. |
+
+**Em aberto a partir daqui:** o que conta como operação maliciosa para o veredito; de onde vem o contrato da API que a LLM implementa; como a política expressa as operações que um contrato legitimamente exige; e qual técnica de atribuição usar (`strace -k`, eBPF).
+
 ## Notas técnicas verificadas
 
 - **Isolamento de rede sem root:** neste Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1` bloqueia `unshare -rn` (escrita no `uid_map`). `unshare -Un` funciona: o processo roda num namespace de rede só com `lo` (desligada), e uma conexão externa falha com `Network is unreachable`. O strace funciona dentro do namespace. O processo aparece como `nobody` lá dentro.
@@ -198,3 +211,4 @@ O primeiro veredito do `code-reviewer` foi **mudanças solicitadas**, com 4 bloq
 | 28/12/2026 | Grill híbrido concluído: D1–D14 respondidas pelos documentos, Q1–Q7 decididas pela equipe. |
 | 29/12/2026 | MVP-0 implementado: guia de uso, modelo de ameaça e decisões da contestação do plano. |
 | 29/12/2026 | Correções da contestação do diff: lista permitida, execve que falha, limpeza de runs, Ctrl-C e layout da run. |
+| 30/12/2026 | Decisões do orientador O1–O4: LLM completa o ambiente (fase A) e escreve o script do angr (fase B); segurança nos dois sentidos; veredito por caminho alcançável. |
