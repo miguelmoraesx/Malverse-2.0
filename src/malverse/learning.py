@@ -29,7 +29,7 @@ def history(conn, sample_id, subject, attribute=None, domain=None):
     """Inclui confirmações que não geraram versão. Cada linha identifica sua fonte."""
     samples.get(conn, sample_id)
     if not subject:
-        raise ValueError("informe o sujeito do fato")
+        raise ValueError("provide the subject of the fact")
     rows = conn.execute(
         "SELECT f.*,r.label AS run_label,c.origin AS env_origin,"
         " CASE WHEN f.run_id IS NOT NULL THEN COALESCE(v.version,r.model_version)"
@@ -160,13 +160,13 @@ def _events(conn, run_id, noise):
 
 def compare(conn, sample_id, first, second, include_noise=False):
     if first.upper() == second.upper():
-        raise ValueError("selecione duas execuções diferentes")
+        raise ValueError("select two different runs")
     sides, groups, manifests = [], [], []
     for label in (first, second):
         run = runs.get(conn, sample_id, label)
         stats = metrics(conn, sample_id, label)
         if stats["coverage"] == "unavailable":
-            raise ValueError(f"{run.label} não possui coleta utilizável")
+            raise ValueError(f"{run.label} has no usable collection")
         manifests.append(
             conn.execute("SELECT env_before FROM runs WHERE id=?", (run.id,)).fetchone()[0]
         )

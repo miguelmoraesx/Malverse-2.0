@@ -22,9 +22,9 @@ int main(void) {
     int err = errno;
     close(fd);
     if (rc == 0) {
-        printf("net_probe: conectou\n");
+        printf("net_probe: connected\n");
         return 1;
     }
-    printf("net_probe: bloqueado: %s\n", strerror(err));
+    printf("net_probe: blocked: %s\n", strerror(err));
     return 0;
 }

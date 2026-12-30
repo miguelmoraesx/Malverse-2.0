@@ -12,7 +12,7 @@ uv run malverse import-run corpus/traces/presente.json
 uv run malverse import-run corpus/traces/presente.json
 
 uv run malverse metrics sim-config
-uv run malverse history sim-config '<env>/config.conf' --attribute existência
+uv run malverse history sim-config '<env>/config.conf' --attribute existence
 uv run malverse compare sim-config RUN-001 RUN-002
 uv run malverse compare sim-config RUN-002 RUN-003 --json
 ```

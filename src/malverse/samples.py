@@ -69,7 +69,7 @@ def register(conn: sqlite3.Connection, config: Config, path: Path) -> Sample:
             with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
                 shutil.copyfileobj(src, out)
             if sha256_file(tmp) != digest:
-                raise RuntimeError(f"o arquivo mudou durante o registro: {path}")
+                raise RuntimeError(f"the file changed while being registered: {path}")
             os.chmod(tmp, _READ_ONLY)
             tmp.rename(stored)
         finally:
@@ -103,5 +103,5 @@ def register(conn: sqlite3.Connection, config: Config, path: Path) -> Sample:
 def get(conn: sqlite3.Connection, sample_id: str) -> Sample:
     row = conn.execute("SELECT * FROM samples WHERE id = ?", (sample_id,)).fetchone()
     if row is None:
-        raise SampleNotFound(f"amostra não encontrada: {sample_id}")
+        raise SampleNotFound(f"sample not found: {sample_id}")
     return _from_row(row)

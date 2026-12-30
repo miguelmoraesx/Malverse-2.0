@@ -123,7 +123,7 @@ def test_library_search_failures_are_noise_when_found_later():
     (missing,) = _by_kind(evs, "library_missing")
     assert missing.subject == "libbar.so" and not missing.noise
     # nada de .so vira fato de sistema de arquivos
-    assert not [e for e in evs if e.domain == "sistema_arquivos" and ".so" in e.subject]
+    assert not [e for e in evs if e.domain == "filesystem" and ".so" in e.subject]
 
 
 # ---------- regra A1: sujeito e valor determinísticos ----------
@@ -142,28 +142,28 @@ def test_facts_never_carry_pid_fd_or_timestamp():
     text = " ".join(f"{f.subject} {f.attribute} {f.value}" for f in facts)
     for forbidden in ("4321", "4322", "100", "1.0", "1.2"):
         assert forbidden not in text.split(), (forbidden, text)
-    spawned = [f for f in facts if f.attribute == "processos filhos criados"]
+    spawned = [f for f in facts if f.attribute == "child processes created"]
     assert [f.value for f in spawned] == ["2"]
 
 
 def test_missing_file_facts_include_unknown_content():
-    ev = Evidence(kind="file_missing", domain="sistema_arquivos", subject="<env>/a", line_ids=[1])
+    ev = Evidence(kind="file_missing", domain="filesystem", subject="<env>/a", line_ids=[1])
     facts = {(f.attribute, f.provenance, f.value) for f in evidence.facts_for(ev)}
-    assert ("existência", "observado", "ausente") in facts
-    assert ("conteúdo esperado", "desconhecido", None) in facts
+    assert ("existence", "observado", "absent") in facts
+    assert ("expected content", "desconhecido", None) in facts
 
 
 def test_blocked_connection_is_attributed_to_environment():
     ev = Evidence(
         kind="connect_attempt",
-        domain="servicos",
+        domain="services",
         subject="AF_INET 192.0.2.1:80",
         detail={"errno": "ENETUNREACH", "connected": False},
         line_ids=[1],
     )
     facts = {f.attribute: f for f in evidence.facts_for(ev)}
-    assert "ambiente de análise" in facts["conexão"].value
-    assert facts["resposta esperada"].provenance == "desconhecido"
+    assert "analysis environment" in facts["connection"].value
+    assert facts["expected response"].provenance == "desconhecido"
 
 
 def test_noise_list_is_explicit():
@@ -176,18 +176,18 @@ def test_noise_list_is_explicit():
 
 # ---------- diagnóstico (componente 5, A3/B2) ----------
 def test_diagnosis_never_claims_absence_of_behavior():
-    missing = Evidence(kind="file_missing", domain="sistema_arquivos", subject="<env>/a.conf")
-    locale = Evidence(kind="file_missing", domain="sistema_arquivos", subject="/usr/share/x")
+    missing = Evidence(kind="file_missing", domain="filesystem", subject="<env>/a.conf")
+    locale = Evidence(kind="file_missing", domain="filesystem", subject="/usr/share/x")
     d = evidence.diagnose("completed", 2, None, [locale, missing], unparsed=0)
     assert "exit 2" in d and "<env>/a.conf" in d and "/usr/share/x" not in d
 
     t = evidence.diagnose("timeout", None, "SIGKILL", [], unparsed=3)
-    assert "timeout" in t and "incompleto" in t and "3" in t
+    assert "timeout" in t and "incomplete" in t and "3" in t
 
     e = evidence.diagnose("executor_error", None, None, [], unparsed=0)
-    assert "ambiente de análise" in e
+    assert "analysis environment" in e
     for d in (t, e, evidence.diagnose("refused", None, None, [], 0)):
-        assert "nenhum comportamento" not in d.lower()
+        assert "no behavior" not in d.lower()
 
 
 # ---------- regressões da contestação do diff (code-reviewer, MVP-1) ----------
@@ -206,7 +206,7 @@ def test_truly_missing_library_is_not_noise_even_with_hwcaps_attempts():
     (missing,) = _by_kind(evs, "library_missing")
     assert not missing.noise
     d = evidence.diagnose("completed", 127, None, evs, 0)
-    assert "biblioteca ausente: libfoo.so.1" in d
+    assert "missing library: libfoo.so.1" in d
 
 
 def test_written_then_read_keeps_both_accesses():
@@ -222,7 +222,7 @@ def test_written_then_read_keeps_both_accesses():
         ENV,
     )
     facts = {f.attribute: f.value for e in evs for f in evidence.facts_for(e)}
-    assert facts["acesso"] == "lido e escrito"
+    assert facts["access"] == "read and written"
 
 
 def test_strace_escapes_in_paths_are_decoded():
@@ -305,4 +305,4 @@ def test_pending_connection_and_denied_library():
     )
     assert not _by_kind(evs, "library_missing") and not _by_kind(evs, "library_opened")
     assert len(_by_kind(evs, "library_error")) == 2
-    assert evidence.facts_for(_by_kind(evs, "connect_attempt")[0])[0].value == "pendente"
+    assert evidence.facts_for(_by_kind(evs, "connect_attempt")[0])[0].value == "pending"

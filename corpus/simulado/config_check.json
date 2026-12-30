@@ -1,26 +1,26 @@
 {
-  "aviso": "SIMULADO. Fatos escritos à mão para validar a estrutura do modelo antes do angr existir (decisão Q10). Descrevem o que a execução simbólica sugeriria a partir do código de corpus/config_check.c. Não são evidência.",
+  "notice": "SIMULATED. Hand-written facts that validate the model structure before angr exists (decision Q10). They describe what symbolic execution would suggest from the code in corpus/config_check.c. They are not evidence.",
   "facts": [
     {
-      "domain": "sistema_arquivos",
+      "domain": "filesystem",
       "subject": "<env>/config_check.conf",
-      "attribute": "condição de desvio",
-      "value": "se a abertura do arquivo falhar, o programa sai com código 2 sem executar o resto",
-      "note": "simulado: desvio sobre o retorno de fopen()"
+      "attribute": "branch condition",
+      "value": "if opening the file fails, the program exits with code 2 without running the rest",
+      "note": "simulated: branch on the return value of fopen()"
     },
     {
-      "domain": "sistema_arquivos",
+      "domain": "filesystem",
       "subject": "<env>/config_check.conf",
-      "attribute": "restrição sobre o conteúdo",
-      "value": "nenhuma: qualquer conteúdo legível (até 255 bytes) leva ao mesmo caminho",
-      "note": "simulado: o conteúdo lido não é usado em nenhuma condição"
+      "attribute": "content constraint",
+      "value": "none: any readable content (up to 255 bytes) leads to the same path",
+      "note": "simulated: the content read is not used in any condition"
     },
     {
-      "domain": "sistema_arquivos",
+      "domain": "filesystem",
       "subject": "<run>/work/output.txt",
-      "attribute": "caminho alcançável",
-      "value": "gravado só quando a configuração existe; se a criação falhar, sai com 3",
-      "note": "simulado: caminho ainda não observado na RUN-001"
+      "attribute": "reachable path",
+      "value": "written only when the configuration exists; if creating it fails, exits with 3",
+      "note": "simulated: path not yet observed in RUN-001"
     }
   ]
 }

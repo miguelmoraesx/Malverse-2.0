@@ -23,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from malverse import corpus, db, environment, learning, model, runs, samples
+from malverse import corpus, db, environment, i18n, learning, model, runs, samples
 from malverse.config import Config
 
 MAX_UPLOAD = 64 * 1024 * 1024
@@ -35,6 +35,7 @@ _UPLOAD_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
@@ -58,7 +59,7 @@ def _read_text(path: str | None) -> str:
     except FileNotFoundError:
         return ""
     text = data[:MAX_TEXT].decode("utf-8", errors="replace")
-    return text + ("\n… (cortado)" if len(data) > MAX_TEXT else "")
+    return text + ("\n… (truncated)" if len(data) > MAX_TEXT else "")
 
 
 class Api:
@@ -194,7 +195,7 @@ class Api:
     def submit_corpus(self, conn: sqlite3.Connection, name: str) -> dict:
         path = self.config.corpus_build_dir / name
         if not _ENV_NAME.match(name) or not path.is_file():
-            raise ApiError(HTTPStatus.NOT_FOUND, f"binário do corpus não encontrado: {name}")
+            raise ApiError(HTTPStatus.NOT_FOUND, f"corpus binary not found: {name}")
         return self.sample(conn, samples.register(conn, self.config, path).id)
 
     def upload(self, conn: sqlite3.Connection, filename: str, data: bytes) -> dict:
@@ -216,9 +217,9 @@ class Api:
         if timeout is not None:
             timeout = float(timeout)
             if not 0.1 <= timeout <= 600:
-                raise ApiError(HTTPStatus.BAD_REQUEST, "timeout deve ficar entre 0.1 e 600 s")
+                raise ApiError(HTTPStatus.BAD_REQUEST, "timeout must be between 0.1 and 600 s")
         if samples.is_simulated(sample_id):
-            raise ApiError(HTTPStatus.BAD_REQUEST, "cenário simulado sem executável")
+            raise ApiError(HTTPStatus.BAD_REQUEST, "simulated scenario has no executable")
         try:
             r = runs.execute(conn, self.config, sample_id, timeout_s=timeout)
         except RuntimeError as e:
@@ -235,7 +236,7 @@ class Api:
     def _env_name(name: str) -> str:
         name = unquote(name)
         if not _ENV_NAME.match(name):
-            raise ApiError(HTTPStatus.BAD_REQUEST, f"nome de arquivo inválido: {name!r}")
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"invalid file name: {name!r}")
         return name
 
     def env_get(self, name: str) -> dict:
@@ -250,7 +251,7 @@ class Api:
     def env_put(self, conn: sqlite3.Connection, name: str, data: bytes) -> dict:
         name = self._env_name(name)
         if len(data) > MAX_ENV_FILE:
-            raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "arquivo grande demais")
+            raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "file too large")
         try:
             return environment.put(conn, self.config, name, data)
         except RuntimeError as e:
@@ -274,7 +275,7 @@ def _route(api: Api, conn, method: str, parts: list[str], body: bytes, headers, 
             return HTTPStatus.CREATED, api.submit_corpus(conn, name)
         case "POST", ["samples"]:
             if not body:
-                raise ApiError(HTTPStatus.BAD_REQUEST, "arquivo vazio")
+                raise ApiError(HTTPStatus.BAD_REQUEST, "empty file")
             return HTTPStatus.CREATED, api.upload(conn, headers.get("X-Filename", ""), body)
         case "GET", ["samples", sid]:
             return HTTPStatus.OK, api.sample(conn, sid)
@@ -305,7 +306,7 @@ def _route(api: Api, conn, method: str, parts: list[str], body: bytes, headers, 
             return HTTPStatus.OK, api.env_put(conn, name, body)
         case "DELETE", ["env", name]:
             return HTTPStatus.OK, api.env_delete(conn, name)
-    raise ApiError(HTTPStatus.NOT_FOUND, "rota não encontrada")
+    raise ApiError(HTTPStatus.NOT_FOUND, "route not found")
 
 
 class MalverseServer(ThreadingHTTPServer):
@@ -317,7 +318,7 @@ def make_server(
     config: Config, corpus_src: Path, host: str = "127.0.0.1", port: int = 8765
 ) -> MalverseServer:
     if host not in ("127.0.0.1", "localhost"):
-        raise ValueError("a interface só pode escutar em 127.0.0.1")
+        raise ValueError("the interface can only listen on 127.0.0.1")
     api = Api(config, corpus_src)
     token = secrets.token_urlsafe(24)
 
@@ -342,6 +343,8 @@ def make_server(
             self.wfile.write(data)
 
         def _json(self, status: int, obj) -> None:
+            lang = "pt" if self.headers.get("X-Malverse-Lang", "en").lower() == "pt" else "en"
+            obj = i18n.localize(obj, lang)
             self._send(status, json.dumps(obj).encode(), "application/json; charset=utf-8")
 
         def _host_ok(self) -> bool:
@@ -353,7 +356,7 @@ def make_server(
 
         def _handle(self, method: str) -> None:
             if not self._host_ok():
-                return self._json(HTTPStatus.FORBIDDEN, {"error": "host não permitido"})
+                return self._json(HTTPStatus.FORBIDDEN, {"error": "host not allowed"})
             url = urlparse(self.path)
             path = url.path
             if method == "GET" and path in _STATIC:
@@ -363,13 +366,13 @@ def make_server(
                     text = text.replace("__MALVERSE_TOKEN__", token)
                 return self._send(HTTPStatus.OK, text.encode(), ctype)
             if not path.startswith("/api/"):
-                return self._json(HTTPStatus.NOT_FOUND, {"error": "não encontrado"})
+                return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             if not secrets.compare_digest(self.headers.get("X-Malverse-Token", ""), token):
-                return self._json(HTTPStatus.FORBIDDEN, {"error": "token ausente ou inválido"})
+                return self._json(HTTPStatus.FORBIDDEN, {"error": "missing or invalid token"})
 
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_UPLOAD:
-                return self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "grande demais"})
+                return self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too large"})
             body = self.rfile.read(length) if length else b""
             parts = [p for p in path[len("/api/") :].split("/") if p]
             try:

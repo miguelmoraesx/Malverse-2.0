@@ -106,7 +106,7 @@ def test_failed_runs_produce_no_facts_but_a_diagnosis(conn, cfg, allowed_sample)
     r = runs.execute(conn, cfg, allowed_sample.id, executor=FakeExecutor({}, raises=OSError("x")))
     assert r.status.value == "executor_error"
     assert model.view(conn, allowed_sample.id) == []
-    assert "ambiente de análise" in _row(conn, r)["diagnosis"]
+    assert "analysis environment" in _row(conn, r)["diagnosis"]
 
 
 # ---------- ambiente (Q9, A2, M3, M4, B3) ----------
@@ -128,9 +128,9 @@ def test_sample_writes_to_env_are_never_assumed(conn, cfg, allowed_sample):
     change = conn.execute("SELECT * FROM env_changes WHERE name = 'marker'").fetchone()
     assert change["origin"] == "run" and change["run_id"] == r.id
     facts = _facts(conn, allowed_sample.id)
-    marker = facts[("sistema_arquivos", "<env>/marker", "existência")]
+    marker = facts[("filesystem", "<env>/marker", "existence")]
     assert marker["provenance"] == "observado"
-    assert "Autoria indeterminada" in marker["note"]
+    assert "Authorship undetermined" in marker["note"]
     assert marker["evidence_id"] is None
     assert not [f for f in facts.values() if f["provenance"] == "assumido"]
     row = _row(conn, r)
@@ -170,40 +170,40 @@ def test_env_put_records_interface_change(conn, cfg):
 @requires_isolation
 def test_q5_acceptance(conn, cfg, built_corpus):
     sid = _submit(conn, cfg, "config_check")
-    conf = ("sistema_arquivos", "<env>/config_check.conf", "existência")
+    conf = ("filesystem", "<env>/config_check.conf", "existence")
 
     r1 = _run(conn, cfg, sid)
     assert r1.exit_code == 2 and _row(conn, r1)["model_version"] == 0
     assert model.current_version(conn, sid) == 1
     v1 = _facts(conn, sid)
-    assert v1[conf]["provenance"] == "observado" and v1[conf]["value"] == "ausente"
+    assert v1[conf]["provenance"] == "observado" and v1[conf]["value"] == "absent"
     assert v1[conf]["run_label"] == "RUN-001" and v1[conf]["trace_line_ids"]
     line = conn.execute(
         "SELECT raw_line FROM trace_lines WHERE id = ?", (v1[conf]["trace_line_ids"][0],)
     ).fetchone()[0]
     assert "config_check.conf" in line and "ENOENT" in line
-    unknown = ("sistema_arquivos", "<env>/config_check.conf", "conteúdo esperado")
+    unknown = ("filesystem", "<env>/config_check.conf", "expected content")
     assert v1[unknown]["provenance"] == "desconhecido"
-    assert "possível causa" in _row(conn, r1)["diagnosis"]
+    assert "possible cause" in _row(conn, r1)["diagnosis"]
 
     environment.put(conn, cfg, "config_check.conf", b"modo=teste\n")
     assert model.current_version(conn, sid) == 2
     v2 = model.versions(conn, sid)[-1]
     assert v2["cause_kind"] == "env_change"
     f2 = _facts(conn, sid)
-    assert f2[conf]["provenance"] == "assumido" and f2[conf]["value"] == "presente"
-    assert ("sistema_arquivos", "<env>/config_check.conf", "conteúdo") in f2
+    assert f2[conf]["provenance"] == "assumido" and f2[conf]["value"] == "present"
+    assert ("filesystem", "<env>/config_check.conf", "content") in f2
 
     r2 = _run(conn, cfg, sid)
     assert r2.exit_code == 0 and _row(conn, r2)["model_version"] == 2
     assert model.current_version(conn, sid) == 3
     f3 = _facts(conn, sid)
-    assert f3[conf]["provenance"] == "observado" and f3[conf]["value"] == "presente"
-    assert f3[("sistema_arquivos", "<env>/config_check.conf", "acesso")]["value"] == "lido"
-    assert f3[("sistema_arquivos", "<run>/work/output.txt", "acesso")]["value"] == "escrito"
+    assert f3[conf]["provenance"] == "observado" and f3[conf]["value"] == "present"
+    assert f3[("filesystem", "<env>/config_check.conf", "access")]["value"] == "read"
+    assert f3[("filesystem", "<run>/work/output.txt", "access")]["value"] == "written"
     assert f3[unknown]["provenance"] == "desconhecido"  # ainda não sabemos o formato
     d3 = model.diff(conn, sid, 3)
-    assert ("sistema_arquivos", "<run>/work/output.txt", "acesso") in {
+    assert ("filesystem", "<run>/work/output.txt", "access") in {
         (f["domain"], f["subject"], f["attribute"]) for f in d3["added"]
     }
 
@@ -213,7 +213,7 @@ def test_q5_acceptance(conn, cfg, built_corpus):
 
     # a v1 continua reconstruível
     old = _facts(conn, sid, version=1)
-    assert old[conf]["value"] == "ausente" and old[conf]["provenance"] == "observado"
+    assert old[conf]["value"] == "absent" and old[conf]["provenance"] == "observado"
 
 
 @requires_isolation
@@ -249,14 +249,14 @@ def test_net_probe_and_setsid_facts(conn, cfg, built_corpus):
     np_ = _submit(conn, cfg, "net_probe")
     _run(conn, cfg, np_)
     f = _facts(conn, np_)
-    conn_fact = f[("servicos", "AF_INET 192.0.2.1:80", "conexão")]
+    conn_fact = f[("services", "AF_INET 192.0.2.1:80", "connection")]
     assert "ENETUNREACH" in conn_fact["value"] and conn_fact["provenance"] == "observado"
 
     fs = _submit(conn, cfg, "fork_setsid")
     _run(conn, cfg, fs, timeout=1.5)
     f = _facts(conn, fs)
-    assert f[("processos", "árvore de processos", "processos filhos criados")]["value"] == "1"
-    assert ("processos", "árvore de processos", "nova sessão (setsid)") in f
+    assert f[("processes", "process tree", "child processes created")]["value"] == "1"
+    assert ("processes", "process tree", "new session (setsid)") in f
 
 
 # ---------- simulado (Q10, A4) ----------
@@ -282,16 +282,16 @@ def test_simulated_cannot_use_observed_vocabulary(conn, cfg, allowed_sample, tmp
             {
                 "facts": [
                     {
-                        "domain": "sistema_arquivos",
+                        "domain": "filesystem",
                         "subject": "<env>/a",
-                        "attribute": "existência",
-                        "value": "presente",
+                        "attribute": "existence",
+                        "value": "present",
                     }
                 ]
             }
         )
     )
-    with pytest.raises(ValueError, match="vocabulário"):
+    with pytest.raises(ValueError, match="vocabulary"):
         model.load_simulated(conn, cfg, allowed_sample.id, tmp_path)
     assert model.view(conn, allowed_sample.id) == []
 
@@ -328,7 +328,7 @@ def test_no_detected_sync_while_another_run_is_running(conn, cfg, allowed_sample
     (cfg.env_dir / "x").write_text("escrito durante a run de outro processo")
     environment.sync(conn, cfg, "detectado")
     assert conn.execute("SELECT COUNT(*) FROM env_changes").fetchone()[0] == 0
-    with pytest.raises(RuntimeError, match="em andamento"):
+    with pytest.raises(RuntimeError, match="in progress"):
         environment.put(conn, cfg, "y.conf", b"1")
 
 
@@ -381,7 +381,7 @@ def test_interrupted_run_gets_a_diagnosis(conn, cfg, allowed_sample):
             conn, cfg, allowed_sample.id, executor=FakeExecutor({}, raises=KeyboardInterrupt())
         )
     row = conn.execute("SELECT status, diagnosis FROM runs").fetchone()
-    assert row["status"] == "executor_error" and "ambiente de análise" in row["diagnosis"]
+    assert row["status"] == "executor_error" and "analysis environment" in row["diagnosis"]
 
 
 def test_simulated_vocabulary_check_ignores_case(conn, cfg, allowed_sample, tmp_path):
@@ -390,9 +390,9 @@ def test_simulated_vocabulary_check_ignores_case(conn, cfg, allowed_sample, tmp_
     )
     conn.commit()
     (tmp_path / "fake.json").write_text(
-        json.dumps({"facts": [{"domain": "processos", "subject": "x", "attribute": "Existência"}]})
+        json.dumps({"facts": [{"domain": "processes", "subject": "x", "attribute": "Existence"}]})
     )
-    with pytest.raises(ValueError, match="vocabulário"):
+    with pytest.raises(ValueError, match="vocabulary"):
         model.load_simulated(conn, cfg, allowed_sample.id, tmp_path)
 
 
@@ -419,6 +419,6 @@ def test_compare_config_with_content_and_empty_file(conn, cfg, built_corpus):
         next(e["detail"]["bytes_read"] for e in side["only"] if "bytes_read" in e["detail"])
         for side in diff["runs"]
     ] == [10, 0]
-    history = learning.history(conn, sid, "<env>/config_check.conf", "acesso")
-    assert [f["value"] for f in history] == ["lido", "leitura de 0 bytes"]
+    history = learning.history(conn, sid, "<env>/config_check.conf", "access")
+    assert [f["value"] for f in history] == ["read", "0-byte read"]
     assert all("read(" in f["lines"][0]["raw_line"] for f in history)

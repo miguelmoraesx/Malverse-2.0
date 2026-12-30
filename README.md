@@ -1,579 +1,586 @@
 # MalVerse 2.0
 
-Framework híbrido para analisar binários Linux suspeitos (ELF), combinando **execução nativa em ambiente isolado**, **execução simbólica com o [angr](https://angr.io/)** e um **modelo do ambiente Linux** que é refinado a cada iteração. Um LLM auxilia em pontos delimitados do fluxo: pré-selecionar os pontos de decisão que a execução simbólica deve investigar e redigir os relatórios. O LLM não altera o ambiente nem a execução, e toda saída dele é verificada por componentes determinísticos.
+A hybrid framework for analyzing suspicious Linux binaries (ELF). It combines **native execution in an isolated environment**, **symbolic execution with [angr](https://angr.io/)** and a **model of the Linux environment** that is refined at each iteration. An LLM assists at bounded points of the flow: preselecting the decision points that symbolic execution should investigate, and drafting the reports. The LLM does not change the environment or the execution, and all of its output is checked by deterministic components.
 
-> **Status:** o MVP está implementado: execução com `strace` sem rede, registro em SQLite, evidências e modelo de ambiente com proveniência e versões, CLI e interface web. Ele roda **apenas um corpus sintético benigno**. A arquitetura completa, descrita a partir de [Objetivo](#objetivo), é a proposta da pesquisa e ainda pode mudar.
+> **Status:** the MVP is implemented: `strace` execution without network, SQLite storage, evidence and an environment model with provenance and versions, a CLI and a web interface. It runs **only a benign synthetic corpus**. The full architecture, described from [Goal](#goal) onwards, is the research proposal and may still change.
 
-## MVP atual: como funciona e como rodar
+## Current MVP: how it works and how to run it
 
-O MVP prova o funcionamento essencial: **executar, observar, registrar com proveniência e ver o conhecimento sobre o ambiente evoluir a cada execução**. No começo não sabemos quase nada sobre o binário; cada run revela um pouco mais.
+The MVP proves the essential loop: **run, observe, record with provenance, and watch the knowledge about the environment grow with each run**. At the start we know almost nothing about the binary; each run reveals a bit more.
 
 ```
-compilar corpus → registrar amostra → executar → coletar evidências → atualizar o modelo
-                                          ↑                                   │
-                                          └──── você muda o ambiente ←────────┘
+build corpus → register sample → run → collect evidence → update the model
+                                  ↑                              │
+                                  └──── you change the environment ←┘
 ```
 
-O guia completo (conceitos, comandos, interface, banco, segurança, testes e solução de problemas) está em **[`docs/mvp-guia.md`](docs/mvp-guia.md)**.
+The full guide (concepts, commands, interface, database, safety, tests and troubleshooting) is in **[`docs/mvp-guia.md`](docs/mvp-guia.md)** (in Portuguese).
 
-### Comparar execuções e acompanhar o aprendizado
+### Comparing runs and following what was learned
 
-É possível testar o ciclo sem compilar ou executar um ELF. Os dois JSONs abaixo criam um cenário simulado separado das amostras nativas.
+You can try the loop without building or running an ELF. The two JSON files below create a simulated scenario kept apart from the native samples.
 
 ```bash
 uv run malverse import-run corpus/traces/ausente.json
 uv run malverse import-run corpus/traces/presente.json
 uv run malverse metrics sim-config
-uv run malverse history sim-config '<env>/config.conf' --attribute existência
+uv run malverse history sim-config '<env>/config.conf' --attribute existence
 uv run malverse compare sim-config RUN-001 RUN-002
 ```
 
-O [guia de aprendizado](docs/aprendizado.md) explica as métricas, as contradições entre premissas e observações, o formato dos traces e a exportação em JSON.
+The [learning guide](docs/aprendizado.md) (in Portuguese) explains the metrics, the contradictions between assumptions and observations, the trace format and the JSON export.
 
-### O que ele faz
+### What it does
 
-1. **Registra** um ELF: SHA256 e cópia somente leitura. Registrar não executa.
-2. **Executa** com `strace`, sem rede (`unshare -Un`), com timeout. A árvore de processos inteira morre no final, em qualquer situação. Só executa o que está na **lista permitida**, ou seja, o corpus compilado pela própria ferramenta.
-3. **Guarda** a execução (RUN-001, RUN-002…) e cada linha do trace no SQLite, com o comando exato, o hash executado e as versões das ferramentas.
-4. **Coleta evidências** do trace: arquivos procurados, lidos e escritos; bibliotecas; processos; conexões; consultas ao sistema. Cada evidência aponta para as linhas do trace de onde saiu.
-5. **Atualiza o modelo de ambiente** com fatos e a proveniência de cada um: *observado*, *assumido*, *sugerido pela execução simbólica* (por enquanto simulado) e *desconhecido*. Uma nova **versão do modelo** só nasce quando algo é aprendido.
-6. **Diagnostica** cada execução sem confundir falha do ambiente com comportamento do binário.
-7. **Mostra tudo** pela CLI ou por uma interface web local (`malverse serve`), sobre o mesmo banco.
+1. **Registers** an ELF: SHA256 and a read-only copy. Registering does not run it.
+2. **Runs** it under `strace`, without network (`unshare -Un`), with a timeout. The whole process tree is killed at the end, in every situation. Only what is in the **allowlist** runs, that is, the corpus compiled by the tool itself.
+3. **Stores** the run (RUN-001, RUN-002…) and every trace line in SQLite, with the exact command, the executed hash and the tool versions.
+4. **Collects evidence** from the trace: files looked for, read and written; libraries; processes; connections; system queries. Each piece of evidence points to the trace lines it came from.
+5. **Updates the environment model** with facts and the provenance of each one: *observed*, *assumed*, *suggested by symbolic execution* (simulated for now) and *unknown*. A new **model version** is created only when something is learned.
+6. **Diagnoses** each run without confusing a failure of the environment with behavior of the binary.
+7. **Shows everything** in the CLI or in a local web interface (`malverse serve`, in English or Portuguese), on top of the same database.
 
-### Exemplo: o binário que "aprende" sobre o ambiente
+### Example: the binary that "teaches" us about the environment
 
-| Passo | O que acontece | Modelo |
+| Step | What happens | Model |
 |---|---|---|
-| — | Nada executado ainda | **v0**: vazio |
-| RUN-001 | `config_check` procura `config_check.conf`, não acha e sai com 2 | **v1**: arquivo *ausente* (observado), conteúdo *desconhecido* |
-| `env set` | O analista cria o arquivo | **v2**: arquivo *presente* (assumido) |
-| RUN-002 | O binário lê o arquivo, grava `output.txt` e sai com 0 | **v3**: *presente* e *lido* (observado), `output.txt` escrito |
-| RUN-003 | Mesmo comportamento | Nenhuma versão nova (um dos sinais de parada) |
+| — | Nothing has run yet | **v0**: empty |
+| RUN-001 | `config_check` looks for `config_check.conf`, does not find it and exits with 2 | **v1**: file *absent* (observed), content *unknown* |
+| `env set` | The analyst creates the file | **v2**: file *present* (assumed) |
+| RUN-002 | The binary reads the file, writes `output.txt` and exits with 0 | **v3**: *present* and *read* (observed), `output.txt` written |
+| RUN-003 | Same behavior | No new version (one of the stop signals) |
 
-### Requisitos
+### Requirements
 
-| Dependência | Uso | Testado com |
+| Dependency | Used for | Tested with |
 |---|---|---|
 | Linux x86_64 | | Ubuntu, kernel 7.0 |
-| Python ≥ 3.12 | o MalVerse | 3.14 |
-| [`uv`](https://docs.astral.sh/uv/) | ambiente e dependências Python | 0.14 |
-| `strace` com `--kill-on-exit` | registro das syscalls | 6.19 |
-| `unshare` (util-linux) com *user namespaces* sem privilégio | execução sem rede | 2.41 |
-| `cc` (gcc ou clang) e `make` | compilar o corpus | gcc 15, make 4.4 |
+| Python ≥ 3.12 | MalVerse itself | 3.14 |
+| [`uv`](https://docs.astral.sh/uv/) | Python environment and dependencies | 0.14 |
+| `strace` with `--kill-on-exit` | recording the syscalls | 6.19 |
+| `unshare` (util-linux) with unprivileged *user namespaces* | running without network | 2.41 |
+| `cc` (gcc or clang) and `make` | building the corpus | gcc 15, make 4.4 |
 
-- **Em tempo de execução, não há dependências Python:** só a biblioteca padrão.
-- **De desenvolvimento:** `pytest` e `ruff`, instalados pelo `uv sync`.
-- **A interface web** é HTML, CSS e JavaScript puros, sem build.
+- **No runtime Python dependencies:** only the standard library.
+- **Development:** `pytest` and `ruff`, installed by `uv sync`.
+- **The web interface** is plain HTML, CSS and JavaScript, with no build step.
 
-### Instalação
+### Installation
 
 ```bash
 sudo apt install strace util-linux build-essential python3   # Ubuntu/Debian
-pipx install uv                                               # ou: curl -LsSf https://astral.sh/uv/install.sh | sh
+pipx install uv                                               # or: curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone git@github.com:miguelmoraesx/Malverse-2.0.git && cd Malverse-2.0
 uv sync
-unshare -Un true && echo "isolamento de rede OK"
+unshare -Un true && echo "network isolation OK"
 ```
 
-### Como rodar
+### How to run
 
 ```bash
-uv run malverse corpus build                                   # compila o corpus e libera os hashes
+uv run malverse corpus build                                   # build the corpus and allow its hashes
 ID=$(uv run malverse submit data/corpus/config_check | cut -d' ' -f1)
 uv run malverse run $ID                                        # RUN-001  completed  exit=2
-uv run malverse show $ID RUN-001                               # diagnóstico e versão do modelo
-uv run malverse model $ID                                      # o que já sabemos (v1)
-uv run malverse env set config_check.conf --text "modo=teste"  # muda o ambiente (v2)
+uv run malverse show $ID RUN-001                               # diagnosis and model version
+uv run malverse model $ID                                      # what we know so far (v1)
+uv run malverse env set config_check.conf --text "mode=test"   # change the environment (v2)
 uv run malverse run $ID                                        # RUN-002  completed  exit=0  (v3)
-uv run malverse model $ID --version 1                          # versões antigas continuam consultáveis
-uv run malverse simulate $ID                                   # fatos simulados da execução simbólica
-uv run malverse serve                                          # interface web em http://127.0.0.1:8765
-uv run pytest -q
+uv run malverse model $ID --version 1                          # old versions remain available
+uv run malverse simulate $ID                                   # simulated symbolic-execution facts
+uv run malverse serve                                          # web interface at http://127.0.0.1:8765
+uv run pytest -q                                               # 126 tests
 ```
 
-Os dados ficam em `./data/` (ou em `$MALVERSE_HOME`), fora do Git.
+Data goes to `./data/` (or to `$MALVERSE_HOME`), outside Git.
 
-### Comandos
+### Commands
 
-| Comando | O que faz |
+| Command | What it does |
 |---|---|
-| `malverse corpus build` | compila `corpus/*.c` e substitui a lista permitida |
-| `malverse submit <arquivo>` | registra uma amostra (não executa) |
-| `malverse run <id> [--timeout S]` | executa, coleta evidências e atualiza o modelo |
-| `malverse show <id> [RUN-NNN]` | mostra a amostra e as runs, ou os detalhes de uma run |
-| `malverse model <id> [--version N] [--noise] [--real]` | mostra o modelo de ambiente e o que é novo em cada versão |
-| `malverse env set/rm/ls` | gerencia o ambiente simulado (`data/env/`) |
-| `malverse import-run <arquivo.json>` | importa uma execução virtual, sem executar um ELF |
-| `malverse metrics <id> [RUN-NNN]` | calcula novos fatos, confirmações, alterações, contradições, lacunas e evidências |
-| `malverse history <id> <sujeito>` | mostra cada afirmação e as linhas de origem |
-| `malverse compare <id> RUN-A RUN-B` | compara as evidências de duas execuções da mesma amostra |
-| `malverse simulate <id>` | carrega os fatos simulados de `corpus/simulado/` |
-| `malverse serve [--port N]` | abre a interface web local |
+| `malverse corpus build` | builds `corpus/*.c` and replaces the allowlist |
+| `malverse submit <file>` | registers a sample (does not run it) |
+| `malverse run <id> [--timeout S]` | runs it, collects evidence and updates the model |
+| `malverse show <id> [RUN-NNN]` | shows the sample and its runs, or the details of one run |
+| `malverse model <id> [--version N] [--noise] [--real]` | shows the environment model and what is new in each version |
+| `malverse env set/rm/ls` | manages the simulated environment (`data/env/`) |
+| `malverse import-run <file.json>` | imports a virtual run, without running an ELF |
+| `malverse metrics <id> [RUN-NNN]` | counts new facts, confirmations, changes, contradictions, gaps and evidence |
+| `malverse history <id> <subject>` | shows every assertion about a subject and the trace lines behind it |
+| `malverse compare <id> RUN-A RUN-B` | compares the evidence of two runs of the same sample |
+| `malverse simulate <id>` | loads the simulated facts from `corpus/simulado/` |
+| `malverse serve [--port N]` | opens the local web interface |
 
-### Segurança
+### Language
 
-> **O executor local não é sandbox.** O `unshare -Un` corta só a rede; o binário roda com o seu usuário e enxerga os seus arquivos.
+- The CLI, the core and the database vocabulary are in **English**.
+- The web interface starts in English and has an **English/Português** button in the top bar. The choice is saved in the browser. In Portuguese, the server also translates what comes from the core (diagnoses, facts, errors) through `src/malverse/i18n.py`.
+- Internal identifiers stored in the database stay as they are (for example the provenance values `observado`, `assumido`), so that existing databases keep working; they are shown with labels in the chosen language.
 
-Por isso, só o corpus sintético benigno executa, e **nenhuma amostra real roda antes de a VM existir**. Um ELF enviado pela interface é registrado, mas a execução é recusada.
+### Safety
 
-A interface web escuta só em `127.0.0.1`, exige um token por sessão e mostra a saída dos binários como texto, nunca como HTML.
+> **The local executor is not a sandbox.** `unshare -Un` only cuts the network; the binary runs as your user and sees your files.
 
-### Documentação do MVP
+That is why only the benign synthetic corpus runs, and **no real sample runs before the VM exists**. An ELF uploaded through the interface is registered, but running it is refused.
 
-| Documento | Conteúdo |
+The web interface listens only on `127.0.0.1`, requires a per-session token and shows the binaries' output as text, never as HTML.
+
+### MVP documentation (in Portuguese)
+
+| Document | Contents |
 |---|---|
-| [`docs/mvp-guia.md`](docs/mvp-guia.md) | guia completo: instalação, conceitos, comandos, interface, banco, testes, solução de problemas |
-| [`docs/mvp0-arquitetura.md`](docs/mvp0-arquitetura.md) | arquitetura e pipeline da execução, com diagramas |
-| [`docs/mvp1-modelo.md`](docs/mvp1-modelo.md) | evidências, fatos, proveniência e versões, com diagramas |
-| [`docs/mvp.md`](docs/mvp.md) | decisões, modelo de ameaça, revisões e limites conhecidos |
-| [`docs/modulos.md`](docs/modulos.md) | plano de todos os módulos do framework completo |
+| [`docs/mvp-guia.md`](docs/mvp-guia.md) | full guide: installation, concepts, commands, interface, database, tests, troubleshooting |
+| [`docs/mvp0-arquitetura.md`](docs/mvp0-arquitetura.md) | architecture and pipeline of the execution, with diagrams |
+| [`docs/mvp1-modelo.md`](docs/mvp1-modelo.md) | evidence, facts, provenance and versions, with diagrams |
+| [`docs/aprendizado.md`](docs/aprendizado.md) | learning across runs: metrics, history, contradictions, comparison, imported traces |
+| [`docs/mvp.md`](docs/mvp.md) | decisions, threat model, reviews and known limits |
+| [`docs/modulos.md`](docs/modulos.md) | plan of every module of the full framework |
 
-O MVP ainda **não tem** análise estática, angr de verdade, bibliotecas placeholder, ciclo automático, LLM nem VM. Esses são os próximos passos da arquitetura descrita abaixo.
+The MVP **does not yet have** static analysis, real angr, placeholder libraries, an automatic loop, an LLM or a VM. Those are the next steps of the architecture described below.
 
-## Objetivo
+## Goal
 
-Entender o que um binário ELF **precisa** para executar, **como se comporta** e **o que pressupõe** sobre o ambiente em que roda: bibliotecas, arquivos, processos, serviços e configurações do sistema. Os achados são documentados em um relatório rastreável, em que cada afirmação aponta a evidência que a sustenta.
+Understand what an ELF binary **needs** in order to run, **how it behaves** and **what it assumes** about the environment it runs in: libraries, files, processes, services and system settings. The findings are documented in a traceable report in which every claim points to the evidence that supports it.
 
-O MalVerse 2.0 não é um detector nem um classificador de malware. Decidir se uma amostra é maliciosa não é o objetivo. O objetivo é identificar seus requisitos de execução, suas premissas sobre o ambiente e suas atividades suspeitas.
+MalVerse 2.0 is neither a malware detector nor a classifier. Deciding whether a sample is malicious is not the goal. The goal is to identify its execution requirements, its assumptions about the environment and its suspicious activities.
 
-## Contexto
+## Context
 
-O projeto parte das questões de pesquisa discutidas no artigo [Malware MultiVerse](https://arxiv.org/abs/2109.06127), que descreve o MalVerse original. O artigo é utilizado exclusivamente como referência científica.
+The project starts from the research questions discussed in the [Malware MultiVerse](https://arxiv.org/abs/2109.06127) paper, which describes the original MalVerse. The paper is used only as a scientific reference.
 
-O MalVerse 2.0 será uma implementação independente, desenvolvida do zero com tecnologias atuais. O repositório e o código da implementação original não serão usados como base de desenvolvimento, pois suas dependências e decisões de implementação estão desatualizadas.
+MalVerse 2.0 is an independent implementation, built from scratch with current technologies. The repository and code of the original implementation are not used as a development base, because their dependencies and implementation decisions are outdated.
 
-## Visão geral
+## Overview
 
-O framework combina três abordagens que **trocam informações entre si**, em vez de operar como ferramentas independentes:
+The framework combines three approaches that **exchange information with each other**, instead of working as independent tools:
 
-1. **Execução nativa:** observa o que o programa realmente faz em uma VM Linux isolada.
-2. **Execução simbólica:** usa o angr para examinar a lógica do programa, suas condições e dependências de dados.
-3. **Modelo de ambiente:** mantém uma representação do ambiente Linux que o programa espera e registra o que é conhecido, o que falta e o que é incerto.
+1. **Native execution:** observes what the program really does in an isolated Linux VM.
+2. **Symbolic execution:** uses angr to examine the program's logic, its conditions and its data dependencies.
+3. **Environment model:** keeps a representation of the Linux environment the program expects, and records what is known, what is missing and what is uncertain.
 
-A característica central é ser **iterativo**. Os resultados da execução nativa orientam a análise simbólica, os dois atualizam o modelo de ambiente, e o modelo atualizado prepara a próxima execução controlada.
+Its central property is being **iterative**. The results of native execution guide the symbolic analysis, both update the environment model, and the updated model prepares the next controlled run.
 
-Um LLM atua como **apoio** entre essas abordagens (ver [Papel do LLM](#papel-do-llm)). Ele prioriza onde a execução simbólica deve olhar, o que reduz a explosão de caminhos, e ajuda a redigir os relatórios. Quem decide e valida são sempre os componentes determinísticos.
+An LLM acts as **support** between these approaches (see [Role of the LLM](#role-of-the-llm)). It prioritizes where symbolic execution should look, which reduces path explosion, and helps draft the reports. The deterministic components always decide and validate.
 
-## Arquitetura
+## Architecture
 
 ```
-BINÁRIO ELF
+ELF BINARY
     |
     v
-1. Gerenciador de amostras    ID, SHA256, metadados, histórico de execuções
+1. Sample manager             ID, SHA256, metadata, run history
     |
     v
-2. Análise estática           formato ELF, símbolos, dependências, seções, strings
+2. Static analysis            ELF format, symbols, dependencies, sections, strings
     |
     v
-3. Modelo de ambiente  <---------------------------------------------+
+3. Environment model  <----------------------------------------------+
     |                                                                |
     v                                                                |
-4. Execução nativa            VM isolada: syscalls, arquivos,        |
-    |                         processos, rede, erros                 |
+4. Native execution           isolated VM: syscalls, files,          |
+    |                         processes, network, errors             |
     v                                                                |
-5. Coletor de evidências      logs, erros, comportamento, saída,     |
-    |                         cobertura do código executado          |
+5. Evidence collector         logs, errors, behavior, output,        |
+    |                         coverage of the executed code          |
     v                                                                |
-6. Execução simbólica (angr)  [LLM] pré-seleção de alvos;            |
-    |                         caminhos, condições de desvio,         |
-    v                         dependências de dados, checagens       |
-                              de ambiente                            |
-7. Refinamento do modelo      compara achados, identifica lacunas,   |
-    |                         versiona o modelo                      |
+6. Symbolic execution (angr)  [LLM] target preselection;             |
+    |                         paths, branch conditions,              |
+    v                         data dependencies, environment         |
+                              checks                                 |
+7. Model refinement           compares findings, identifies gaps,    |
+    |                         versions the model                     |
     v                                                                |
-   Validação  --- mais análise necessária? --- SIM ------------------+
+   Validation  --- more analysis needed? --- YES --------------------+
     |
-   NÃO
+    NO
     v
-8. Análise de comportamento   atos suspeitos, estágios, confiança
-    |                         [LLM] síntese e redação do relatório
+8. Behavior analysis          suspicious acts, stages, confidence
+    |                         [LLM] synthesis and report drafting
     v
-RELATÓRIO FINAL
+FINAL REPORT
 ```
 
-Os pontos marcados com **[LLM]** são os únicos em que um modelo de linguagem participa. Ele não é um componente à parte: atua **dentro** de dois componentes já existentes, e em ambos a saída é verificada por código determinístico.
+The points marked **[LLM]** are the only ones where a language model takes part. It is not a separate component: it works **inside** two existing components, and in both its output is checked by deterministic code.
 
-### Componentes
+### Components
 
-1. **Gerenciador de amostras:** atribui um ID único, calcula o SHA256, registra os metadados do arquivo e mantém o histórico de execuções da amostra. A amostra original nunca é alterada.
-2. **Análise estática:** examina o binário sem executá-lo, com ferramentas como LIEF, `readelf`, `objdump` e `strings`. Identifica arquitetura e formato, símbolos importados e exportados, bibliotecas compartilhadas exigidas (`DT_NEEDED`), seções ELF e strings relevantes. Essa etapa produz o modelo de ambiente inicial.
-3. **Modelo de ambiente:** representação versionada do ambiente que o programa espera (detalhada na seção [Modelo de ambiente](#modelo-de-ambiente)).
-4. **Execução nativa:** executa o binário em uma VM Linux descartável e fortemente isolada. O monitoramento parte do `strace` e pode ser complementado por eBPF e `auditd`. Registra chamadas de sistema, acesso a arquivos, criação de processos, tentativas de comunicação de rede, erros de execução e informações de término. Também registra a **cobertura** (quais instruções foram executadas), que delimita onde podem estar os pontos de decisão.
-5. **Coletor de evidências:** organiza o que foi observado em registros estruturados por execução. Exemplo:
+1. **Sample manager:** assigns a unique ID, computes the SHA256, records the file metadata and keeps the sample's run history. The original sample is never changed.
+2. **Static analysis:** examines the binary without running it, with tools such as LIEF, `readelf`, `objdump` and `strings`. It identifies architecture and format, imported and exported symbols, required shared libraries (`DT_NEEDED`), ELF sections and relevant strings. This stage produces the initial environment model.
+3. **Environment model:** a versioned representation of the environment the program expects (detailed in [Environment model](#environment-model)).
+4. **Native execution:** runs the binary in a disposable, strongly isolated Linux VM. Monitoring starts from `strace` and may be complemented by eBPF and `auditd`. It records system calls, file access, process creation, network communication attempts, execution errors and termination information. It also records **coverage** (which instructions were executed), which bounds where the decision points can be.
+5. **Evidence collector:** organizes what was observed into structured records per run. Example:
 
    ```
-   EXECUÇÃO: RUN-001
-   Amostra:  sample_001
+   RUN:     RUN-001
+   Sample:  sample_001
 
-   Observado:
-     - O executável iniciou.
-     - O loader dinâmico reportou uma dependência ausente.
-     - O processo terminou com erro.
+   Observed:
+     - The executable started.
+     - The dynamic loader reported a missing dependency.
+     - The process exited with an error.
 
-   Evidências: trace de syscalls, erro do loader, código de saída
-   Status:     execução incompleta; dependência ausente identificada
+   Evidence: syscall trace, loader error, exit code
+   Status:   incomplete run; missing dependency identified
    ```
 
-   Essa etapa faz o **diagnóstico da execução**. Ela verifica arquitetura, dependências, disponibilidade de bibliotecas compartilhadas (`.so`), incompatibilidades com o ambiente, falhas de inicialização e *crashes*, e distingue limitações do ambiente de análise dos comportamentos efetivamente apresentados pelo binário. Execuções incompletas e evidências que não puderam ser coletadas são registradas, sem transformar ausência de observação em ausência de comportamento.
-6. **Execução simbólica:** usa o angr e o Claripy nos trechos de código ligados às dependências e condições não resolvidas pela execução nativa. Ela não percorre o programa inteiro, o que também limita a explosão de caminhos. Funciona em dois passos:
-   - **Pré-seleção de alvos (assistida por LLM):** um *ponto de decisão* é um desvio condicional executado que tem um caminho não executado e que pode estar escondendo comportamento (por exemplo, `if (dlopen(...) == NULL) exit(1)`). Um passo determinístico monta um contexto unificado: código desmontado, endereços executados marcados e cada syscall/chamada de biblioteca com seus argumentos e retorno ao lado da instrução que a originou. O LLM devolve pontos de decisão candidatos ranqueados. Uma verificação determinística descarta ou corrige os inválidos (detalhes em [Papel do LLM](#papel-do-llm)).
-   - **Análise com o angr:** os candidatos verificados são analisados em ordem de prioridade. O angr analisa funções relevantes, condições de desvio, dependências de dados, uso de valores de retorno e checagens envolvendo arquivos, variáveis de ambiente e propriedades do sistema.
-   Os achados simbólicos são **evidência analítica**. Eles não provam que um comportamento ocorreria na execução nativa.
-7. **Refinamento e validação do modelo:** compara as observações nativas com os achados simbólicos, identifica o que permanece desconhecido, atualiza as premissas e gera uma nova versão do modelo. A validação confronta o modelo atualizado com novas observações. Exemplo:
-   - *execução nativa:* uma dependência foi reportada como ausente;
-   - *análise estática:* o executável importa funções dessa dependência;
-   - *execução simbólica:* o código chamador usa o valor de retorno em uma condição;
-   - *modelo de ambiente:* a dependência está ausente e sua semântica é desconhecida;
-   - *resultado:* a dependência e seu comportamento desconhecido são registrados como requisito do ambiente.
-8. **Análise de comportamento:** consolida as evidências em uma análise compreensível. Cobre comportamento de execução, atividade em arquivos, processos e rede, dependências de ambiente, operações suspeitas e **diferenças entre o comportamento observado e o previsto**. Atribui um nível de confiança a cada achado. O LLM redige a síntese e o relatório, e um verificador determinístico confere as citações. Sugestões do LLM sobre como ativar comportamentos ainda escondidos entram no relatório como **recomendações para o analista**, sem aplicação automática.
+   This stage performs the **run diagnosis**. It checks architecture, dependencies, availability of shared libraries (`.so`), incompatibilities with the environment, startup failures and crashes, and it separates limitations of the analysis environment from behavior actually shown by the binary. Incomplete runs and evidence that could not be collected are recorded, without turning the absence of an observation into the absence of a behavior.
+6. **Symbolic execution:** uses angr and Claripy on the code related to the dependencies and conditions that native execution did not resolve. It does not walk the whole program, which also limits path explosion. It works in two steps:
+   - **Target preselection (LLM-assisted):** a *decision point* is an executed conditional branch that has a non-executed path and that may be hiding behavior (for example, `if (dlopen(...) == NULL) exit(1)`). A deterministic step builds a unified context: disassembled code, executed addresses marked, and each syscall/library call with its arguments and return value next to the instruction that issued it. The LLM returns ranked candidate decision points. A deterministic check discards or corrects invalid ones (details in [Role of the LLM](#role-of-the-llm)).
+   - **Analysis with angr:** the verified candidates are analyzed in priority order. angr analyzes relevant functions, branch conditions, data dependencies, use of return values and checks involving files, environment variables and system properties.
+   Symbolic findings are **analytical evidence**. They do not prove that a behavior would happen in native execution.
+7. **Model refinement and validation:** compares native observations with symbolic findings, identifies what remains unknown, updates the assumptions and produces a new model version. Validation confronts the updated model with new observations. Example:
+   - *native execution:* a dependency was reported as missing;
+   - *static analysis:* the executable imports functions from that dependency;
+   - *symbolic execution:* the calling code uses the return value in a condition;
+   - *environment model:* the dependency is missing and its semantics are unknown;
+   - *result:* the dependency and its unknown behavior are recorded as an environment requirement.
+8. **Behavior analysis:** consolidates the evidence into an understandable analysis. It covers execution behavior, file, process and network activity, environment dependencies, suspicious operations and **differences between observed and predicted behavior**. It assigns a confidence level to each finding. The LLM drafts the synthesis and the report, and a deterministic checker verifies the citations. LLM suggestions on how to trigger behaviors that are still hidden go into the report as **recommendations for the analyst**, without being applied automatically.
 
-## Modelo de ambiente
+## Environment model
 
-O modelo de ambiente é um dos componentes centrais da pesquisa. Ele representa o ambiente Linux que o programa pode esperar:
-
-```
-MODELO DE AMBIENTE
-|
-+-- Bibliotecas
-|     +-- disponíveis / ausentes
-|     +-- funções importadas
-|     +-- semântica de funções desconhecida
-|
-+-- Sistema de arquivos
-|     +-- arquivos existentes / esperados
-|     +-- arquivos de configuração
-|
-+-- Processos
-|     +-- em execução / condições esperadas
-|
-+-- Serviços
-|     +-- disponíveis / esperados
-|
-+-- Propriedades do sistema
-      +-- variáveis de ambiente
-      +-- informações do kernel
-      +-- configuração do sistema
-```
-
-Cada fato do modelo registra sua **proveniência**, distinguindo:
-
-- o que foi **observado** na execução nativa;
-- o que a **execução simbólica sugere**;
-- o que foi **assumido**;
-- o que permanece **desconhecido**.
-
-O modelo é versionado. Cada execução registra a versão do modelo que usou.
-
-## Fluxo
+The environment model is one of the central components of the research. It represents the Linux environment the program may expect:
 
 ```
-INÍCIO
+ENVIRONMENT MODEL
+|
++-- Libraries
+|     +-- available / missing
+|     +-- imported functions
+|     +-- unknown function semantics
+|
++-- Filesystem
+|     +-- existing / expected files
+|     +-- configuration files
+|
++-- Processes
+|     +-- running / expected conditions
+|
++-- Services
+|     +-- available / expected
+|
++-- System properties
+      +-- environment variables
+      +-- kernel information
+      +-- system configuration
+```
+
+Each fact in the model records its **provenance**, distinguishing:
+
+- what was **observed** in native execution;
+- what **symbolic execution suggests**;
+- what was **assumed**;
+- what remains **unknown**.
+
+The model is versioned. Each run records the model version it used.
+
+## Flow
+
+```
+START
   |
   v
-Calcular hash e registrar a amostra
+Compute the hash and register the sample
   |
   v
-Análise estática
+Static analysis
   |
   v
-Criar o modelo de ambiente inicial
+Create the initial environment model
   |
   v
-Iniciar a VM isolada (a partir do snapshot)
+Start the isolated VM (from the snapshot)
   |
   v
-Execução nativa  <-------------------------------------------+
+Native execution  <------------------------------------------+
   |                                                          |
   v                                                          |
-Coletar evidências e diagnosticar a execução                 |
+Collect evidence and diagnose the run                        |
   |                                                          |
   v                                                          |
-A execução terminou normalmente?                             |
-  |-- SIM --> analisar término e evidências coletadas --+    |
-  |                                                     |    |
-  |-- NÃO / INCOMPLETA                                  |    |
-  v                                                     |    |
-Identificar dependências e condições não resolvidas     |    |
-  |                                                     |    |
-  v                                                     |    |
-Analisar o código relevante com o angr                  |    |
-  ([LLM] pré-seleciona os alvos; verificação            |    |
-   determinística filtra e corrige)                     |    |
-  |                                                     |    |
-  v                                                     |    |
-Comparar achados simbólicos com observações nativas     |    |
-  |                                                     |    |
-  v                                                     |    |
-Atualizar e validar o modelo de ambiente                |    |
-  |                                                     |    |
-  v                                                     |    |
-Mais análise necessária? -- SIM -----------------------------+
-  |                                                     |
-  NÃO                                                   |
-  v                                                     |
-Consolidar as evidências  <-----------------------------+
+Did the run end normally?                                    |
+  |-- YES --> analyze termination and collected evidence -+  |
+  |                                                       |  |
+  |-- NO / INCOMPLETE                                     |  |
+  v                                                       |  |
+Identify unresolved dependencies and conditions           |  |
+  |                                                       |  |
+  v                                                       |  |
+Analyze the relevant code with angr                       |  |
+  ([LLM] preselects targets; deterministic                |  |
+   check filters and corrects)                            |  |
+  |                                                       |  |
+  v                                                       |  |
+Compare symbolic findings with native observations        |  |
+  |                                                       |  |
+  v                                                       |  |
+Update and validate the environment model                 |  |
+  |                                                       |  |
+  v                                                       |  |
+More analysis needed? -- YES ---------------------------------+
+  |                                                       |
+  NO                                                      |
+  v                                                       |
+Consolidate the evidence  <-------------------------------+
   |
   v
-Análise de comportamento e relatório final
-([LLM] redige; citações verificadas)
+Behavior analysis and final report
+([LLM] drafts; citations checked)
   |
   v
-FIM
+END
 ```
 
-## Exemplo: biblioteca ausente
+## Example: missing library
 
-Considere um executável hipotético `sample_001`, que depende de uma biblioteca fictícia `libexample.so`.
+Consider a hypothetical executable `sample_001` that depends on a fictitious library `libexample.so`.
 
-1. **Análise estática:** o binário exige `libexample.so`, que não existe no ambiente de análise. A dependência ausente é registrada.
-2. **Primeira execução (RUN-001):** a execução falha porque o loader dinâmico não encontra `libexample.so`. Status: falha no carregamento de bibliotecas.
-3. **Placeholder instrumentado:** o framework gera uma biblioteca mínima que:
-   - oferece a interface exigida (nome da biblioteca e símbolos);
-   - registra quais funções exportadas são invocadas e com quais argumentos;
-   - tem comportamento **inerte e *fail-closed***;
-   - **não implementa** a funcionalidade da biblioteca original.
+1. **Static analysis:** the binary requires `libexample.so`, which does not exist in the analysis environment. The missing dependency is recorded.
+2. **First run (RUN-001):** the run fails because the dynamic loader cannot find `libexample.so`. Status: library loading failure.
+3. **Instrumented placeholder:** the framework generates a minimal library that:
+   - offers the required interface (library name and symbols);
+   - records which exported functions are invoked and with which arguments;
+   - behaves in an **inert and *fail-closed*** way;
+   - **does not implement** the functionality of the original library.
 
-   O placeholder é compilado como artefato de teste, e sua versão (e hash) é registrada.
-4. **Segunda execução (RUN-002):** o executável alcança a interface da biblioteca. A instrumentação registra a chamada a `example_init()` e seus argumentos. A função responde de forma inerte.
-5. **Análise com o angr:** o LLM recebe o código chamador com as instruções executadas marcadas e a chamada a `example_init()` anotada, e aponta o desvio que depende do retorno como ponto de decisão candidato. Depois da verificação, o framework examina esse trecho com o angr. Ele verifica onde a função é chamada, como os argumentos são construídos, onde o retorno é armazenado e quais desvios dependem dele. Achado simbólico: *o retorno de `example_init()` influencia um desvio condicional; a semântica real da função é desconhecida.* O framework **não presume** a implementação correta nem o valor de retorno pretendido.
-6. **Atualização:** o placeholder e o modelo são atualizados com a nova informação de interface. O placeholder continua inerte, e a relação simbólica entre o retorno e o fluxo de controle é registrada.
-7. **Repetição:** o ciclo continua na sequência execução nativa → coleta de evidências → análise simbólica → atualização do modelo → placeholder instrumentado → próxima execução controlada.
-8. **Relatório de dependência:**
+   The placeholder is compiled as a test artifact, and its version (and hash) is recorded.
+4. **Second run (RUN-002):** the executable reaches the library interface. The instrumentation records the call to `example_init()` and its arguments. The function responds inertly.
+5. **Analysis with angr:** the LLM receives the calling code with the executed instructions marked and the call to `example_init()` annotated, and points to the branch that depends on the return value as a candidate decision point. After verification, the framework examines that code with angr. It checks where the function is called, how the arguments are built, where the return value is stored and which branches depend on it. Symbolic finding: *the return value of `example_init()` influences a conditional branch; the real semantics of the function are unknown.* The framework **does not presume** the correct implementation or the intended return value.
+6. **Update:** the placeholder and the model are updated with the new interface information. The placeholder stays inert, and the symbolic relation between the return value and the control flow is recorded.
+7. **Repetition:** the loop continues in the sequence native execution → evidence collection → symbolic analysis → model update → instrumented placeholder → next controlled run.
+8. **Dependency report:**
 
    ```
-   AMOSTRA:    sample_001
-   BIBLIOTECA: libexample.so
+   SAMPLE:    sample_001
+   LIBRARY:   libexample.so
 
-   FUNÇÕES DESCOBERTAS:
+   DISCOVERED FUNCTIONS:
      1. example_init()
-        - invocação observada; argumentos registrados
-        - retorno usado pelo chamador; dependências do retorno identificadas
-        - semântica real desconhecida
+        - invocation observed; arguments recorded
+        - return value used by the caller; dependencies on it identified
+        - real semantics unknown
      2. environment_check()
-        - interface identificada; status de invocação registrado
-        - relações com o chamador em análise
+        - interface identified; invocation status recorded
+        - relations with the caller under analysis
 
-   FONTES DE EVIDÊNCIA: análise estática, execução nativa,
-                        placeholder instrumentado, execução simbólica
+   EVIDENCE SOURCES: static analysis, native execution,
+                     instrumented placeholder, symbolic execution
 
-   STATUS FINAL: interface da biblioteca parcialmente compreendida;
-                 funcionalidade desconhecida requer análise adicional
+   FINAL STATUS: library interface partially understood;
+                 unknown functionality requires further analysis
    ```
 
-### Contribuição da pesquisa
+### Research contribution
 
-A contribuição principal é o **processo iterativo de descoberta**. A cada iteração, o framework aprende progressivamente:
+The main contribution is the **iterative discovery process**. At each iteration, the framework progressively learns:
 
-- quais bibliotecas o executável exige;
-- quais funções espera que essas bibliotecas forneçam;
-- quais funções são efetivamente invocadas e com quais argumentos;
-- como os valores de retorno influenciam a lógica do programa;
-- quais condições de fluxo de controle dependem do comportamento das bibliotecas;
-- quais partes da interface permanecem desconhecidas.
+- which libraries the executable requires;
+- which functions it expects those libraries to provide;
+- which functions are actually invoked and with which arguments;
+- how return values influence the program's logic;
+- which control-flow conditions depend on the libraries' behavior;
+- which parts of the interface remain unknown.
 
-Os requisitos de dependência do executável são aprendidos por observação repetida e análise simbólica, sem pressupor que o ambiente Linux necessário seja conhecido de antemão.
+The executable's dependency requirements are learned through repeated observation and symbolic analysis, without assuming that the required Linux environment is known in advance.
 
-## Papel do LLM
+## Role of the LLM
 
-O uso do LLM segue o [LUMEN](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.) e o estudo anterior do mesmo grupo, [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024). Os dois trabalhos mostram que:
+The use of the LLM follows [LUMEN](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.) and the earlier study by the same group, [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024). Both works show that:
 
-- usado de forma ingênua, um LLM erra ao localizar o código que esconde comportamento. No exemplo do LUMEN, foram 83 respostas sem acerto, várias apontando instruções que nem são desvios ou que nunca foram executadas;
-- o desempenho melhora muito quando **ferramentas determinísticas preparam o contexto e verificam a saída**, e quando o papel do LLM é **estreito e não agêntico**;
-- o LLM lida melhor que o angr com laços, propagação de dados por arquivos ou pelo SO e valores que dependem de conhecimento externo, pontos em que a execução simbólica tem dificuldade. No benchmark de *logic bombs* de Xu et al., o GPT-4o acionou 29 de 56 e o angr, 20 de 56. Em compensação, o LLM inventa premissas, e por isso a resposta precisa ser validada por execução.
+- used naively, an LLM fails to locate the code that hides behavior. In the LUMEN example there were 83 answers without a hit, several pointing to instructions that are not even branches or that were never executed;
+- performance improves greatly when **deterministic tools prepare the context and check the output**, and when the LLM's role is **narrow and non-agentic**;
+- the LLM handles loops, data propagation through files or the OS, and values that depend on external knowledge better than angr, which are points where symbolic execution struggles. On the *logic bombs* benchmark by Xu et al., GPT-4o triggered 29 of 56 and angr 20 of 56. On the other hand, the LLM invents assumptions, which is why its answer must be validated by execution.
 
-O LUMEN usa o LLM **no lugar** da exploração de caminhos. O MalVerse 2.0 usa o LLM **para direcionar** a execução simbólica. O LLM prioriza os pontos de decisão, e o angr analisa com precisão só esses pontos.
+LUMEN uses the LLM **instead of** path exploration. MalVerse 2.0 uses the LLM **to steer** symbolic execution. The LLM prioritizes the decision points, and angr precisely analyzes only those points.
 
-### Princípios
+### Principles
 
-Adaptados dos cinco princípios do LUMEN:
+Adapted from LUMEN's five principles:
 
-1. **Ferramentas de domínio primeiro:** desmontagem, traces e cobertura vêm de ferramentas determinísticas, e o LLM nunca analisa o binário bruto.
-2. **Contexto curado:** o LLM recebe só o que é relevante para a tarefa, com as fontes já cruzadas.
-3. **Saídas diversas:** vários modelos e várias respostas reduzem o impacto de alucinações.
-4. **Escopo reduzido e não agêntico:** o fluxo é fixo. O LLM não escolhe ferramentas nem decide os próximos passos da análise.
-5. **Verificação em camadas:** primeiro a consistência da resposta com a entrada, depois a confirmação por reexecução.
+1. **Domain tools first:** disassembly, traces and coverage come from deterministic tools, and the LLM never analyzes the raw binary.
+2. **Curated context:** the LLM receives only what is relevant to the task, with the sources already cross-referenced.
+3. **Diverse outputs:** several models and several answers reduce the impact of hallucinations.
+4. **Narrow, non-agentic scope:** the flow is fixed. The LLM does not choose tools or decide the next analysis steps.
+5. **Layered verification:** first the consistency of the answer with the input, then confirmation by re-execution.
 
-### Onde o LLM entra, fase por fase
+### Where the LLM comes in, phase by phase
 
-| Fase | LLM? | Função do LLM | Controle determinístico |
+| Phase | LLM? | LLM's role | Deterministic control |
 |---|---|---|---|
-| 1. Gerenciador de amostras | Não | — | Tudo |
-| 2. Análise estática | Não | — | Tudo |
-| 3. Modelo de ambiente | Não | — | Tudo |
-| 4. Execução nativa | Não | — | Tudo |
-| 5. Coletor de evidências | Não | — | Coleta, diagnóstico e **síntese do contexto** para o componente 6 |
-| 6. Execução simbólica: pré-seleção | **Sim** | Ranquear pontos de decisão candidatos e justificar | Verificar, corrigir ou descartar os candidatos |
-| 6. Execução simbólica: angr | Não | — | Analisa os candidatos verificados |
-| 7. Refinamento e validação | Não | — | Atualização do modelo, placeholder, reexecução e critérios de parada |
-| 8. Análise de comportamento e relatório | **Sim** | Sintetizar, redigir e recomendar ativações ao analista | Verificar se toda citação existe e corresponde ao achado |
+| 1. Sample manager | No | — | Everything |
+| 2. Static analysis | No | — | Everything |
+| 3. Environment model | No | — | Everything |
+| 4. Native execution | No | — | Everything |
+| 5. Evidence collector | No | — | Collection, diagnosis and **context synthesis** for component 6 |
+| 6. Symbolic execution: preselection | **Yes** | Rank candidate decision points and justify them | Check, correct or discard the candidates |
+| 6. Symbolic execution: angr | No | — | Analyzes the verified candidates |
+| 7. Refinement and validation | No | — | Model update, placeholder, re-execution and stop criteria |
+| 8. Behavior analysis and report | **Yes** | Synthesize, draft and recommend activations to the analyst | Check that every citation exists and matches the finding |
 
-### Componente 6: pré-seleção de alvos do angr
+### Component 6: angr target preselection
 
-**Entrada:** um contexto unificado, no estilo da Listing 1 do LUMEN, montado pelo coletor de evidências:
+**Input:** a unified context, in the style of LUMEN's Listing 1, built by the evidence collector:
 
 ```
 >>0040119a: call   dlopen
     CALL: dlopen("libexample.so", RTLD_NOW)  RETURN: NULL
 >>004011a0: test   rax, rax
->>004011a3: je     0x4011c0          <- executado; caminho não executado
-  004011a5: call   example_init       (nunca executado)
+>>004011a3: je     0x4011c0          <- executed; path not executed
+  004011a5: call   example_init       (never executed)
 >>004011c0: mov    edi, 1
 >>004011c5: call   exit
 ```
 
-- `>>` marca as instruções que foram executadas na execução nativa.
-- Cada syscall ou chamada de biblioteca aparece com argumentos e retorno logo depois da instrução que a originou. A ligação é feita pelo endereço de retorno na pilha, por exemplo com `strace -k`.
-- Funções sem nenhum desvio candidato (executado e com um caminho não executado) são descartadas para economizar tokens. No LUMEN isso reduziu o uso de tokens em cerca de 90%.
-- Se o contexto não couber, as funções são agrupadas em segmentos (*bin packing first-fit*), cada segmento vira uma consulta, e os resultados são agregados pela confiança.
+- `>>` marks the instructions that were executed in native execution.
+- Each syscall or library call appears with its arguments and return value right after the instruction that issued it. The link is made through the return address on the stack, for example with `strace -k`.
+- Functions with no candidate branch (executed and with a non-executed path) are dropped to save tokens. In LUMEN this cut token use by about 90%.
+- If the context does not fit, functions are grouped into segments (*first-fit bin packing*), each segment becomes a query, and the results are aggregated by confidence.
 
-**Prompt:** o prompt de sistema traz as instruções fixas, com persona de analista e raciocínio passo a passo. A mensagem do usuário traz o contexto do segmento. Temperatura 0.
+**Prompt:** the system prompt holds the fixed instructions, with an analyst persona and step-by-step reasoning. The user message holds the segment's context. Temperature 0.
 
-**Saída:** JSON com quatro campos por candidato:
+**Output:** JSON with four fields per candidate:
 
 ```json
-{ "endereco": "0x4011a3",
-  "proposito": "aborta se libexample.so não carregar",
-  "confianca": 9,
-  "justificativa": "o retorno de dlopen é testado e o caminho falso chama exit" }
+{ "address": "0x4011a3",
+  "purpose": "aborts if libexample.so does not load",
+  "confidence": 9,
+  "justification": "the return value of dlopen is tested and the false path calls exit" }
 ```
 
-**Verificação determinística:**
-- O endereço precisa existir na entrada.
-- Se apontar para uma instrução que não é desvio, é corrigido para o desvio condicional no fim do mesmo bloco básico.
-- O desvio precisa ter sido **executado** e ter um sucessor **não executado**.
-- Candidatos que não passam são descartados.
-- Os que passam viram alvos do angr, na ordem de confiança.
-- O candidato em si **não entra no modelo de ambiente**. Só o resultado do angr entra, como "sugerido pela execução simbólica". Assim o modelo mantém as quatro categorias de proveniência, e o palpite do LLM nunca se mistura com evidência.
+**Deterministic check:**
+- The address must exist in the input.
+- If it points to an instruction that is not a branch, it is corrected to the conditional branch at the end of the same basic block.
+- The branch must have been **executed** and have a **non-executed** successor.
+- Candidates that fail are discarded.
+- Those that pass become angr targets, in order of confidence.
+- The candidate itself **does not enter the environment model**. Only angr's result does, as "suggested by symbolic execution". This way the model keeps its four provenance categories, and the LLM's guess never mixes with evidence.
 
-### Componente 8: síntese e relatório
+### Component 8: synthesis and report
 
-O LLM resume as evidências, explica as relações entre os achados e redige os relatórios parciais e o final. Todo achado precisa apontar a evidência que o sustenta: linha do log, registro da execução, resultado do angr ou fato do modelo. Um verificador determinístico confere se cada citação existe.
+The LLM summarizes the evidence, explains the relations between findings and drafts the partial and final reports. Every finding must point to the evidence that supports it: a log line, a run record, an angr result or a model fact. A deterministic checker verifies that each citation exists.
 
-O relatório também pode trazer **recomendações de ativação para o analista**: o que mudar no ambiente para revelar um comportamento que continua escondido, como criar um arquivo esperado ou passar um argumento. Elas aparecem separadas dos achados, marcadas como hipótese do LLM, e **nunca são aplicadas automaticamente**. As mudanças no ambiente do ciclo continuam vindo só do refinamento determinístico (placeholder e achados do angr).
+The report may also contain **activation recommendations for the analyst**: what to change in the environment to reveal a behavior that is still hidden, such as creating an expected file or passing an argument. They appear separately from the findings, marked as LLM hypotheses, and are **never applied automatically**. Environment changes in the loop still come only from deterministic refinement (placeholder and angr findings).
 
-O LUMEN relata dois riscos que essas recomendações devem considerar:
-- **Forçar o desvio sem tratar a causa** faz a execução avançar e falhar logo depois. Isso acontece, por exemplo, quando a causa real é uma dependência ausente.
-- **Vários pontos de decisão em sequência** que exigem mudanças independentes no ambiente tornam a ativação difícil. É mais um motivo para o ciclo iterativo do MalVerse, que trata uma condição por vez.
+LUMEN reports two risks these recommendations must take into account:
+- **Forcing the branch without addressing the cause** makes the run advance and fail soon after. This happens, for example, when the real cause is a missing dependency.
+- **Several decision points in sequence** that require independent environment changes make activation hard. That is one more reason for MalVerse's iterative loop, which handles one condition at a time.
 
-### Controle de contexto
+### Context control
 
-Os logs são pré-processados (remoção de ruído) e divididos em blocos antes do envio ao LLM. Quando o contexto se aproxima do limite, o LLM fecha o relatório parcial e uma nova rodada começa levando o resumo acumulado.
+Logs are preprocessed (noise removal) and split into chunks before being sent to the LLM. When the context approaches its limit, the LLM closes the partial report and a new round starts, carrying the accumulated summary.
 
-### Escolha dos modelos
+### Choice of models
 
-O LUMEN comparou 12 modelos. A combinação dos três melhores acionou comportamento em 15 de 22 amostras. O melhor modelo sozinho acionou 11. Modelos de pesos abertos (por exemplo, Qwen3 Coder) também tiveram bom desempenho e podem rodar localmente, o que evita enviar dados de amostras para terceiros. A definição dos modelos do MalVerse está em aberto.
+LUMEN compared 12 models. The combination of the three best triggered behavior in 15 of 22 samples. The best single model triggered 11. Open-weight models (for example, Qwen3 Coder) also performed well and can run locally, which avoids sending sample data to third parties. The choice of models for MalVerse is open.
 
-## Critérios de parada e completude
+## Stop and completeness criteria
 
-O ciclo de análise termina quando ocorre uma destas condições:
+The analysis loop ends when one of these conditions holds:
 
-- a execução nativa terminou e não há dependências ou condições não resolvidas a investigar;
-- uma iteração não produziu fatos novos no modelo de ambiente;
-- o número máximo de iterações foi atingido (para evitar loops).
+- native execution finished and there are no unresolved dependencies or conditions to investigate;
+- an iteration produced no new facts in the environment model;
+- the maximum number of iterations was reached (to avoid loops).
 
-O relatório é considerado completo quando:
+The report is considered complete when:
 
-- todas as evidências coletadas foram processadas;
-- o relatório cobre arquivos, processos, rede e persistência (mesmo que a resposta seja "nada observado");
-- o diagnóstico, as limitações e as interrupções da execução foram registrados;
-- os requisitos de ambiente descobertos e os pontos que permanecem desconhecidos estão documentados;
-- cada achado aponta a evidência que o sustenta.
+- all collected evidence has been processed;
+- the report covers files, processes, network and persistence (even if the answer is "nothing observed");
+- the diagnosis, limitations and interruptions of the run have been recorded;
+- the discovered environment requirements and the points that remain unknown are documented;
+- each finding points to the evidence that supports it.
 
-A completude se refere ao processamento e à documentação das evidências disponíveis, não à garantia de que todos os comportamentos possíveis do binário foram observados.
+Completeness refers to processing and documenting the available evidence, not to a guarantee that every possible behavior of the binary was observed.
 
-## Escopo
+## Scope
 
-- Alvo inicial: binários Linux (ELF).
+- Initial target: Linux binaries (ELF).
 
 ## Dataset
 
-O [MalwareBazaar](https://bazaar.abuse.ch/) é uma possível fonte de amostras para os experimentos. Nesta fase inicial, serão considerados binários Linux no formato ELF.
+[MalwareBazaar](https://bazaar.abuse.ch/) is a possible source of samples for the experiments. In this initial phase, Linux binaries in ELF format will be considered.
 
-Os critérios de seleção devem levar em conta o tipo de ligação dos binários. Parte relevante do malware para Linux é ligada estaticamente, e nesses binários o cenário de biblioteca ausente não ocorre. Para avaliar a contribuição principal, o dataset precisa incluir amostras ligadas dinamicamente ou que carreguem bibliotecas em tempo de execução (`dlopen`).
+Selection criteria must take the binaries' linking type into account. A relevant part of Linux malware is statically linked, and in those binaries the missing-library scenario does not occur. To evaluate the main contribution, the dataset must include samples that are dynamically linked or that load libraries at run time (`dlopen`).
 
-A quantidade de amostras, as famílias de malware e os critérios definitivos de seleção ainda serão definidos durante o desenvolvimento da pesquisa.
+The number of samples, the malware families and the final selection criteria will be defined as the research progresses.
 
-## Segurança
+## Safety
 
-**A execução nativa roda o binário de verdade.** Trate toda amostra como perigosa.
+**Native execution runs the real binary.** Treat every sample as dangerous.
 
-- Rode somente em uma VM descartável, com snapshot, restaurada após cada execução.
-- Sem acesso à rede real. Container sozinho não é isolamento suficiente.
-- Sem pastas compartilhadas ou credenciais dentro da VM.
-- Não versione amostras de malware neste repositório.
-- A amostra original nunca é modificada. Toda execução usa uma cópia.
-- **Comportamento desconhecido permanece modelado como desconhecido ou inerte.** O framework não gera substitutos funcionais de bibliotecas nem qualquer artefato que habilite capacidades adicionais do malware. Placeholders apenas expõem a interface, registram chamadas e respondem de forma inerte.
-- Trate os logs, as strings e o código desmontado como dados não confiáveis: o malware pode plantar texto para enganar o LLM (*prompt injection*). Por isso:
-  - o conteúdo vindo da amostra entra no prompt delimitado e marcado como dado, nunca como instrução;
-  - toda saída do LLM é **candidata** e passa por verificação determinística;
-  - o LLM nunca executa comandos nem altera o ambiente; recomendações de ativação vão só para o relatório.
+- Run only in a disposable VM, with a snapshot, restored after each run.
+- No access to the real network. A container alone is not enough isolation.
+- No shared folders or credentials inside the VM.
+- Do not commit malware samples to this repository.
+- The original sample is never modified. Every run uses a copy.
+- **Unknown behavior stays modeled as unknown or inert.** The framework does not generate functional library substitutes or any artifact that enables additional malware capabilities. Placeholders only expose the interface, record calls and respond inertly.
+- Treat logs, strings and disassembled code as untrusted data: malware may plant text to mislead the LLM (*prompt injection*). Therefore:
+  - content coming from the sample enters the prompt delimited and marked as data, never as instructions;
+  - every LLM output is a **candidate** and goes through deterministic checks;
+  - the LLM never runs commands or changes the environment; activation recommendations go only to the report.
 
-## Questões em aberto
+## Open questions
 
-- **Resposta inerte do placeholder:** qual valor as funções retornam (por exemplo, 0, -1 ou `NULL`) e se esse valor é fixo ou pode variar entre iterações para observar outros caminhos.
-- **Captura de chamadas:** dentro do placeholder ou por fora do processo (por exemplo, uprobes via eBPF), o que é mais resistente a interferência da amostra.
-- **Arquiteturas e formatos:** se a primeira versão cobre apenas x86-64 com ligação dinâmica ou também binários estáticos, ARM/MIPS e empacotados (UPX).
-- **Formato dos dados:** esquema das evidências, dos fatos do modelo de ambiente e dos artefatos placeholder.
-- **Cobertura de instruções executadas no Linux:** o LUMEN usa um "LBR por software" com breakpoints no Windows. No Linux, as opções incluem Intel PT (`perf`), DynamoRIO (`drcov`), modo usuário do QEMU ou breakpoints via `ptrace`. A escolha afeta o custo e a detectabilidade.
-- **Forçar desvios:** o LUMEN pode forçar o caminho oposto num ponto de decisão com um depurador. Falta decidir se o MalVerse permite isso, que não trata a causa e pode liberar comportamento que o ambiente não liberaria.
-- **Modelos e ensemble:** quais LLMs usar, quantos combinar e se haverá modelos de pesos abertos rodando localmente.
-- **Desmontagem para o contexto:** angr, Ghidra ou outra ferramenta, e se o contexto vai incluir código descompilado, que ajudou o LLM no estudo do ICMI'24.
-- **Formato do relatório.**
+- **Placeholder's inert response:** which value the functions return (for example 0, -1 or `NULL`), and whether that value is fixed or may vary between iterations to observe other paths.
+- **Call capture:** inside the placeholder or from outside the process (for example uprobes via eBPF), whichever is more resistant to interference by the sample.
+- **Architectures and formats:** whether the first version covers only dynamically linked x86-64 or also static binaries, ARM/MIPS and packed ones (UPX).
+- **Data format:** schema of the evidence, of the environment model facts and of the placeholder artifacts.
+- **Executed-instruction coverage on Linux:** LUMEN uses a "software LBR" with breakpoints on Windows. On Linux, options include Intel PT (`perf`), DynamoRIO (`drcov`), QEMU user mode or breakpoints via `ptrace`. The choice affects cost and detectability.
+- **Forcing branches:** LUMEN can force the opposite path at a decision point with a debugger. It is still to be decided whether MalVerse allows this, since it does not address the cause and may release behavior the environment would not.
+- **Models and ensemble:** which LLMs to use, how many to combine and whether there will be open-weight models running locally.
+- **Disassembly for the context:** angr, Ghidra or another tool, and whether the context will include decompiled code, which helped the LLM in the ICMI'24 study.
+- **Report format.**
 
-## Referências para estudo
+## References for study
 
-### Análise de malware
+### Malware analysis
 
-- [Malware MultiVerse](https://arxiv.org/abs/2109.06127) (Botacin e Grégio, 2021): artigo original do MalVerse e referência científica para este projeto.
-- [A Survey on Automated Dynamic Malware-Analysis Techniques and Tools](https://sites.cs.ucsb.edu/~chris/research/doc/acmsurvey12_dynamic.pdf) (Egele et al., 2012): panorama da análise dinâmica.
-- [Understanding Linux Malware](https://www.s3.eurecom.fr/docs/oakland18_cozzi.pdf) (Cozzi et al., 2018): estudo em larga escala de malware para Linux. **Sugestão de primeira leitura.**
+- [Malware MultiVerse](https://arxiv.org/abs/2109.06127) (Botacin and Grégio, 2021): the original MalVerse paper and the scientific reference for this project.
+- [A Survey on Automated Dynamic Malware-Analysis Techniques and Tools](https://sites.cs.ucsb.edu/~chris/research/doc/acmsurvey12_dynamic.pdf) (Egele et al., 2012): overview of dynamic analysis.
+- [Understanding Linux Malware](https://www.s3.eurecom.fr/docs/oakland18_cozzi.pdf) (Cozzi et al., 2018): a large-scale study of Linux malware. **Suggested first read.**
 
-### Syscalls e strace
+### Syscalls and strace
 
-- [A Sense of Self for Unix Processes](https://people.scs.carleton.ca/~soma/pubs/forrest-ieeesp96.pdf) (Forrest et al., 1996): sequências de syscalls como assinatura de comportamento.
-- [System Calls for Malware Detection and Classification](https://arxiv.org/abs/2506.01412) (Gond e Mohapatra, 2025): revisão do uso de syscalls em detecção de malware.
+- [A Sense of Self for Unix Processes](https://people.scs.carleton.ca/~soma/pubs/forrest-ieeesp96.pdf) (Forrest et al., 1996): syscall sequences as a behavior signature.
+- [System Calls for Malware Detection and Classification](https://arxiv.org/abs/2506.01412) (Gond and Mohapatra, 2025): a review of the use of syscalls in malware detection.
 
-### Sandboxes e evasão
+### Sandboxes and evasion
 
-- [Malware Dynamic Analysis Evasion Techniques: A Survey](https://arxiv.org/pdf/1811.01190) (Afianian et al., 2018): técnicas de evasão da análise dinâmica.
-- [Comparing Malware Evasion Theory with Practice](https://usenix.org/system/files/soups2024-yong-wong.pdf) (Yong Wong et al., 2024): pesquisa sobre evasão comparada à prática dos analistas.
+- [Malware Dynamic Analysis Evasion Techniques: A Survey](https://arxiv.org/pdf/1811.01190) (Afianian et al., 2018): techniques for evading dynamic analysis.
+- [Comparing Malware Evasion Theory with Practice](https://usenix.org/system/files/soups2024-yong-wong.pdf) (Yong Wong et al., 2024): research on evasion compared with analysts' practice.
 
-### Execução simbólica e angr
+### Symbolic execution and angr
 
-- [A Survey of Symbolic Execution Techniques](https://arxiv.org/pdf/1610.00502) (Baldoni et al., 2018): conceitos e limitações.
-- [(State of) The Art of War: Offensive Techniques in Binary Analysis](https://sites.cs.ucsb.edu/%7Evigna/publications/2016_SP_angrSoK.pdf) (Shoshitaishvili et al., 2016): artigo que apresenta o angr.
+- [A Survey of Symbolic Execution Techniques](https://arxiv.org/pdf/1610.00502) (Baldoni et al., 2018): concepts and limitations.
+- [(State of) The Art of War: Offensive Techniques in Binary Analysis](https://sites.cs.ucsb.edu/%7Evigna/publications/2016_SP_angrSoK.pdf) (Shoshitaishvili et al., 2016): the paper that introduces angr.
 
-### LLMs aplicados
+### Applied LLMs
 
-- [LUMEN: A Systems Approach to LLM-Guided Activation of Hidden Behaviors in Malware](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.): LLM com contexto curado e verificação em camadas para localizar pontos de decisão e ativar comportamento escondido. **Base do papel do LLM neste projeto.** Código: [lumen-sandbox](https://github.com/kvalakuzhy-gatech/lumen-sandbox).
-- [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024): primeira comparação entre LLM e angr para contornar evasões.
+- [LUMEN: A Systems Approach to LLM-Guided Activation of Hidden Behaviors in Malware](https://fabianmonrose.github.io/papers/Lumen26.pdf) (Valakuzhy et al.): an LLM with curated context and layered verification to locate decision points and trigger hidden behavior. **Basis for the LLM's role in this project.** Code: [lumen-sandbox](https://github.com/kvalakuzhy-gatech/lumen-sandbox).
+- [Understanding LLMs Ability to Aid Malware Analysts in Bypassing Evasion Techniques](https://blough.ece.gatech.edu/research/papers/icmi24.pdf) (Yong Wong et al., ICMI 2024): the first comparison between an LLM and angr for bypassing evasions.
 
-- [MaLAware](https://arxiv.org/html/2504.01145v1) (2025): LLMs para explicar o comportamento de malware a partir de relatórios do Cuckoo Sandbox.
-- [Context Contamination in LLM Analysis of Network Security Logs](https://arxiv.org/pdf/2607.14493) (2026, preprint): *prompt injection* em análise de logs com LLM.
+- [MaLAware](https://arxiv.org/html/2504.01145v1) (2025): LLMs to explain malware behavior from Cuckoo Sandbox reports.
+- [Context Contamination in LLM Analysis of Network Security Logs](https://arxiv.org/pdf/2607.14493) (2026, preprint): *prompt injection* in LLM-based log analysis.
 
-## Próximos passos
+## Next steps
 
-O planejamento dos módulos de código, das dependências entre eles e da ordem de desenvolvimento está em [`docs/modulos.md`](docs/modulos.md).
+The plan for the code modules, their dependencies and the development order is in [`docs/modulos.md`](docs/modulos.md) (in Portuguese).
 
-- [ ] Estudar artigos que formam a base da pesquisa (em paralelo com a montagem do ambiente):
-  - análise de malware, estática e dinâmica;
-  - chamadas de sistema do Linux e `strace`;
-  - sandboxes e técnicas de evasão de malware;
-  - execução simbólica e angr, incluindo limitações como a explosão de caminhos;
-  - ligação dinâmica no Linux (loader, `DT_NEEDED`, versionamento de símbolos, `dlopen`);
-  - uso de LLMs em análise de malware e de logs, incluindo alucinação e *prompt injection*.
-- [x] MVP: execução com `strace` sem rede, SQLite, evidências e modelo de ambiente com proveniência e versões, CLI e interface web (ver [MVP atual](#mvp-atual-como-funciona-e-como-rodar))
-- [ ] Definir o esquema de dados. Evidências e fatos do modelo de ambiente: feito no MVP. Artefatos placeholder: falta.
-- [x] Implementar o gerenciador de amostras
-- [ ] Implementar a análise estática
-- [ ] Montar a sandbox
-- [x] Coletar os primeiros logs com `strace` (corpus sintético)
-- [ ] Definir os critérios de seleção do dataset
-- [x] Implementar o coletor de evidências e o diagnóstico da execução (primeira versão, sobre `strace`)
-- [ ] Implementar o gerador de placeholders instrumentados
-- [ ] Implementar a síntese de contexto (desmontagem + cobertura + syscalls/chamadas ligadas às instruções)
-- [ ] Implementar a pré-seleção de alvos do angr com LLM e a verificação determinística
-- [ ] Integrar o angr à análise das dependências não resolvidas
-- [ ] Implementar o refinamento e a validação do modelo de ambiente
-- [ ] Definir o LLM e o formato do relatório
+- [ ] Study the papers that form the basis of the research (in parallel with setting up the environment):
+  - malware analysis, static and dynamic;
+  - Linux system calls and `strace`;
+  - sandboxes and malware evasion techniques;
+  - symbolic execution and angr, including limitations such as path explosion;
+  - dynamic linking on Linux (loader, `DT_NEEDED`, symbol versioning, `dlopen`);
+  - use of LLMs in malware and log analysis, including hallucination and *prompt injection*.
+- [x] MVP: `strace` execution without network, SQLite, evidence and an environment model with provenance and versions, CLI and web interface (see [Current MVP](#current-mvp-how-it-works-and-how-to-run-it))
+- [ ] Define the data schema. Evidence and environment model facts: done in the MVP. Placeholder artifacts: still missing.
+- [x] Implement the sample manager
+- [ ] Implement static analysis
+- [ ] Build the sandbox
+- [x] Collect the first logs with `strace` (synthetic corpus)
+- [ ] Define the dataset selection criteria
+- [x] Implement the evidence collector and the run diagnosis (first version, on top of `strace`)
+- [ ] Implement the instrumented placeholder generator
+- [ ] Implement context synthesis (disassembly + coverage + syscalls/calls linked to instructions)
+- [ ] Implement angr target preselection with an LLM and the deterministic check
+- [ ] Integrate angr into the analysis of unresolved dependencies
+- [ ] Implement refinement and validation of the environment model
+- [ ] Define the LLM and the report format

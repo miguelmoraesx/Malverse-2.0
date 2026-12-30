@@ -24,7 +24,7 @@ def build(conn: sqlite3.Connection, config: Config, source_dir: Path) -> dict[st
     source_dir = Path(source_dir)
     names = sorted(p.stem for p in source_dir.glob("*.c"))
     if not names:
-        raise RuntimeError(f"nenhum .c em {source_dir}")
+        raise RuntimeError(f"no .c files in {source_dir}")
     config.workspace.mkdir(parents=True, exist_ok=True)
     config.env_dir.mkdir(parents=True, exist_ok=True)
 
@@ -47,7 +47,7 @@ def build(conn: sqlite3.Connection, config: Config, source_dir: Path) -> dict[st
             raise RuntimeError(f"falha ao compilar o corpus:\n{r.stderr}")
         missing = [n for n in names if not (tmp_dir / n).is_file()]
         if missing:
-            raise RuntimeError(f"o Makefile não gerou: {', '.join(missing)}")
+            raise RuntimeError(f"the Makefile did not produce: {', '.join(missing)}")
 
         built = {n: sha256_file(tmp_dir / n) for n in names}
         config.corpus_build_dir.mkdir(parents=True, exist_ok=True)

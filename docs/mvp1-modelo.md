@@ -38,10 +38,10 @@ flowchart LR
 Um fato é uma **asserção**: `(domínio, sujeito, atributo) = valor`, com uma proveniência.
 
 ```
-sistema_arquivos  <env>/config_check.conf  existência = ausente      [observado, RUN-001, linha 33]
-sistema_arquivos  <env>/config_check.conf  conteúdo esperado = ?     [desconhecido, RUN-001]
-servicos          AF_INET 192.0.2.1:80     conexão = bloqueada pelo ambiente de análise (ENETUNREACH)  [observado]
-processos         árvore de processos      processos filhos criados = 1                                [observado]
+filesystem  <env>/config_check.conf  existence = absent        [observado, RUN-001, linha 33]
+filesystem  <env>/config_check.conf  expected content = ?      [desconhecido, RUN-001]
+services    AF_INET 192.0.2.1:80     connection = blocked by the analysis environment (ENETUNREACH)  [observado]
+processes   process tree             child processes created = 1                                     [observado]
 ```
 
 - **Domínios:** os ramos da árvore do README (bibliotecas, sistema de arquivos, processos, serviços e rede, propriedades do sistema).
@@ -58,7 +58,7 @@ processos         árvore de processos      processos filhos criados = 1        
 - **Só acréscimo:** a tabela `facts` só recebe INSERT. Triggers do banco abortam qualquer UPDATE ou DELETE. "Mudar" um fato é acrescentar uma asserção nova para a mesma chave.
 - **A visão é a última asserção de cada chave.** Por isso o histórico nunca se perde.
 - **Sujeitos determinísticos:** nunca levam pid, descritor de arquivo ou horário. Caminhos da run viram `<run>/…` e os do ambiente viram `<env>/…`. Assim, runs diferentes produzem as mesmas chaves e o modelo pode convergir.
-- **O simulado não pode usar o vocabulário observado** (`existência`, `acesso`, `conexão`…). Um palpite nunca esconde uma observação.
+- **O simulado não pode usar o vocabulário observado** (`existence`, `access`, `connection`…). Um palpite nunca esconde uma observação.
 - **Ruído do loader** (`ld.so.preload`, `ld.so.cache`, buscas de biblioteca…) é guardado e marcado por uma lista versionada (`noise.py`). Ele fica fora do cálculo da versão.
 
 ## Como as versões evoluem: o ciclo do Q5
@@ -74,17 +74,17 @@ sequenceDiagram
     A->>M: run (RUN-001, com a v0)
     M->>B: executa
     B-->>M: ENOENT em <env>/config_check.conf, exit 2
-    M->>DB: existência = ausente (observado)<br/>conteúdo esperado = ? (desconhecido)
+    M->>DB: existence = absent (observado)<br/>expected content = ? (desconhecido)
     Note over DB: v1 (RUN-001)
 
     A->>M: env set config_check.conf
-    M->>DB: existência = presente (assumido)<br/>conteúdo = fdd9e9… (assumido)
+    M->>DB: existence = present (assumido)<br/>content = fdd9e9… (assumido)
     Note over DB: v2 (ambiente)
 
     A->>M: run (RUN-002, com a v2)
     M->>B: executa
     B-->>M: lê o .conf, grava output.txt, exit 0
-    M->>DB: existência = presente (observado)<br/>acesso = lido · output.txt escrito
+    M->>DB: existence = present (observado)<br/>access = read · output.txt written
     Note over DB: v3 (RUN-002)
 
     A->>M: run (RUN-003, com a v3)
@@ -139,7 +139,7 @@ uv run malverse run <id>                         # coleta automática ao final
 uv run malverse show <id> RUN-001                # inclui diagnóstico e "rodou com vN; gerou vM"
 uv run malverse model <id>                       # versão mais recente; "+" marca o que é novo
 uv run malverse model <id> --version 1 --noise   # versão antiga, com ruído
-uv run malverse env set config_check.conf --text "modo=teste"
+uv run malverse env set config_check.conf --text "mode=test"
 uv run malverse env ls                           # arquivos e últimas mudanças, com a origem
 uv run malverse simulate <id>                    # carrega corpus/simulado/<nome>.json
 ```

@@ -99,7 +99,7 @@ _TRACE_FILE = re.compile(r"^trace\.\d+$")
 def _write_fields(conn: sqlite3.Connection, run_id: int, **fields) -> None:
     unknown = set(fields) - _UPDATABLE
     if unknown:
-        raise ValueError(f"colunas não atualizáveis: {sorted(unknown)}")
+        raise ValueError(f"columns that cannot be updated: {sorted(unknown)}")
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE runs SET {cols} WHERE id = ?", (*fields.values(), run_id))
 
@@ -165,10 +165,10 @@ def execute(
     sample = samples.get(conn, sample_id)
 
     if samples.is_simulated(sample_id):
-        raise ValueError("cenário simulado não possui executável, use import-run")
+        raise ValueError("simulated scenario has no executable, use import-run")
     with db.immediate(conn):
         if environment.active_run(conn):
-            raise RuntimeError("há uma execução em andamento neste workspace")
+            raise RuntimeError("a run is already in progress in this workspace")
         seq, label = next_label(conn, sample.id)
         run_dir = config.runs_dir / sample.id / label
         cur = conn.execute(
@@ -203,7 +203,7 @@ def execute(
                     _write_fields(
                         conn,
                         run_id,
-                        diagnosis=f"coleta de evidências falhou: {type(e).__name__}: {e}",
+                        diagnosis=f"evidence collection failed: {type(e).__name__}: {e}",
                     )
                 conn.execute("RELEASE ingest")
         return _get_by_id(conn, run_id)
@@ -215,8 +215,11 @@ def execute(
     except BaseException as e:
         finish(
             RunStatus.EXECUTOR_ERROR,
-            error=f"interrompida ({type(e).__name__})",
-            diagnosis="interrompida: falha do ambiente de análise, nada se conclui sobre o binário",
+            error=f"interrupted ({type(e).__name__})",
+            diagnosis=(
+                "interrupted: analysis environment failure,"
+                " nothing can be concluded about the binary"
+            ),
         )
         raise
 
@@ -239,12 +242,12 @@ def _execute(conn, config, sample, run_dir: Path, executor, timeout, run_id, fin
     if executed != sample.sha256:
         return finish(
             RunStatus.REFUSED,
-            error="hash da cópia executada difere do registrado: amostra adulterada?",
+            error="hash of the executed copy differs from the registered one: tampered sample?",
         )
     if not corpus.is_allowed(conn, executed):
         return finish(
             RunStatus.REFUSED,
-            error="fora da lista permitida: no MVP-0 só roda o corpus compilado pela ferramenta",
+            error="not in the allowlist: the MVP only runs the corpus compiled by the tool",
         )
 
     # Modelo em vigor: antes, registra o que mudou em data/env/ por fora (fatos assumidos).
@@ -306,13 +309,13 @@ def _execute(conn, config, sample, run_dir: Path, executor, timeout, run_id, fin
         return finish(
             RunStatus.EXECUTOR_ERROR,
             root_pid=root,
-            error=f"o exec do binário falhou: {first_call.errno} ({first_call.errno_desc})",
+            error=f"exec of the binary failed: {first_call.errno} ({first_call.errno_desc})",
         )
     if root is None or (exit_code is None and term_signal is None):
         return finish(
             RunStatus.EXECUTOR_ERROR,
             root_pid=root,
-            error=f"trace sem término do processo raiz (strace saiu com {res.returncode})",
+            error=f"trace has no end for the root process (strace exited with {res.returncode})",
         )
     return finish(RunStatus.COMPLETED, root_pid=root, exit_code=exit_code, term_signal=term_signal)
 
@@ -322,7 +325,7 @@ def get(conn: sqlite3.Connection, sample_id: str, label: str) -> Run:
         "SELECT * FROM runs WHERE sample_id = ? AND label = ?", (sample_id, label.upper())
     ).fetchone()
     if row is None:
-        raise RunNotFound(f"execução não encontrada: {sample_id} {label}")
+        raise RunNotFound(f"run not found: {sample_id} {label}")
     return _from_row(row)
 
 

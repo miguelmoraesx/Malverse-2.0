@@ -12,7 +12,7 @@ int main(void) {
     const char *path = ENV_ROOT "/config_check.conf";
     FILE *cfg = fopen(path, "r");
     if (cfg == NULL) {
-        fprintf(stderr, "config_check: configuração ausente: %s\n", path);
+        fprintf(stderr, "config_check: missing configuration: %s\n", path);
         return 2;
     }
     char buf[256] = {0};
@@ -23,7 +23,7 @@ int main(void) {
     if (out == NULL) {
         return 3;
     }
-    fprintf(out, "config lida (%zu bytes)\n", n);
+    fprintf(out, "config read (%zu bytes)\n", n);
     fclose(out);
     return 0;
 }

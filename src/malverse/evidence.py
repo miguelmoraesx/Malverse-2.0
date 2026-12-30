@@ -173,7 +173,7 @@ def _address(args: str) -> str:
         return f"AF_UNIX {m.group(1)}"
     if m := _FAMILY.search(args):
         return m.group(1)
-    return "endereço não interpretado"
+    return "unparsed address"
 
 
 def _calls(ordered):
@@ -235,12 +235,12 @@ def _io(acc, opened, line_id, t, run_dir, env_dir):
         return
     reading = t.name in _READ_CALLS
     if not _ok(t):
-        acc.add("io_error", "sistema_arquivos", path, line_id, errno=t.errno, operation=t.name)
+        acc.add("io_error", "filesystem", path, line_id, errno=t.errno, operation=t.name)
     elif t.retval == "0":
-        acc.add("io_empty", "sistema_arquivos", path, line_id, operation=t.name)
+        acc.add("io_empty", "filesystem", path, line_id, operation=t.name)
     elif t.retval.isdigit():
         kind = "file_read" if reading else "file_written"
-        ev = acc.add(kind, "sistema_arquivos", path, line_id)
+        ev = acc.add(kind, "filesystem", path, line_id)
         attr = "bytes_read" if reading else "bytes_written"
         ev.detail[attr] = ev.detail.get(attr, 0) + int(t.retval)
 
@@ -255,7 +255,7 @@ def collect(lines: list[tuple[int, TraceLine]], run_dir: str, env_dir: str) -> l
     opened = {}
     libs: dict[str, list[tuple[int, TraceLine, str]]] = {}
     for i in gaps:
-        acc.add("trace_gap", "execucao", "chamada incompleta", i)
+        acc.add("trace_gap", "execution", "incomplete call", i)
     for line_id, t in calls:
         name = t.name or ""
         if name in _IO_CALLS:
@@ -271,35 +271,35 @@ def collect(lines: list[tuple[int, TraceLine]], run_dir: str, env_dir: str) -> l
             if _LIB.search(posixpath.basename(path)):
                 libs.setdefault(posixpath.basename(path), []).append((line_id, t, path))
             elif t.errno == "ENOENT":
-                acc.add("file_missing", "sistema_arquivos", path, line_id)
+                acc.add("file_missing", "filesystem", path, line_id)
             elif not _ok(t):
-                acc.add("file_error", "sistema_arquivos", path, line_id, errno=t.errno)
+                acc.add("file_error", "filesystem", path, line_id, errno=t.errno)
             elif name in _OPEN_CALLS:
                 opened[t.pid, t.retval] = path
-                acc.add("file_opened", "sistema_arquivos", path, line_id)
+                acc.add("file_opened", "filesystem", path, line_id)
             else:
-                acc.add("file_present", "sistema_arquivos", path, line_id)
+                acc.add("file_present", "filesystem", path, line_id)
         elif name in _SPAWN_CALLS and _ok(t):
             kind = "thread_spawned" if "CLONE_THREAD" in (t.args_raw or "") else "process_spawned"
-            ev = acc.add(kind, "processos", "árvore de processos", line_id)
+            ev = acc.add(kind, "processes", "process tree", line_id)
             ev.detail["count"] = len(ev.line_ids)
         elif name == "setsid" and _ok(t):
-            acc.add("session_created", "processos", "árvore de processos", line_id)
+            acc.add("session_created", "processes", "process tree", line_id)
         elif name == "execve" and line_id != first_exec:
             path = normalize_path(_first_quoted(t.args_raw) or "?", run_dir, env_dir)
-            acc.add("program_executed", "processos", path, line_id, errno=t.errno)
+            acc.add("program_executed", "processes", path, line_id, errno=t.errno)
         elif name == "connect":
             addr = _address(t.args_raw or "")
             acc.add(
                 "connect_attempt",
-                "servicos",
+                "services",
                 addr,
                 line_id,
                 errno=t.errno,
                 connected=t.retval == "0",
             )
         elif name in _SYSTEM_CALLS and _ok(t):
-            acc.add("system_query", "propriedades_sistema", name, line_id)
+            acc.add("system_query", "system", name, line_id)
 
     for base, attempts in libs.items():
         found = any(_ok(t) for _, t, _ in attempts)
@@ -307,22 +307,22 @@ def collect(lines: list[tuple[int, TraceLine]], run_dir: str, env_dir: str) -> l
         for i, t, path in attempts:
             if _ok(t):
                 kind = "library_opened" if t.name in _OPEN_CALLS else "library_present"
-                acc.add(kind, "bibliotecas", base, i, path=path)
+                acc.add(kind, "libraries", base, i, path=path)
             elif t.errno != "ENOENT":
-                acc.add("library_error", "bibliotecas", base, i, path=path, errno=t.errno)
+                acc.add("library_error", "libraries", base, i, path=path, errno=t.errno)
             elif found or denied:
-                ev = acc.add("library_search", "bibliotecas", base, i, path=path)
+                ev = acc.add("library_search", "libraries", base, i, path=path)
                 if found:
                     ev.noise = True
-                    ev.noise_reason = "a biblioteca foi encontrada em outro caminho"
+                    ev.noise_reason = "the library was found at another path"
             else:
-                ev = acc.add("library_missing", "bibliotecas", base, i)
+                ev = acc.add("library_missing", "libraries", base, i)
                 ev.detail.setdefault("paths", []).append(path)
 
     for line_id, t in ordered:
         if t.pid == root_pid and t.kind in (LineKind.EXIT, LineKind.KILLED):
             detail = {"exit_code": int(t.retval)} if t.kind is LineKind.EXIT else {"signal": t.name}
-            acc.add("execution_end", "execucao", "processo raiz", line_id, **detail)
+            acc.add("execution_end", "execution", "root process", line_id, **detail)
 
     # A ordem de inserção dos fatos define a visão vigente. Em A, B, A deve vencer A.
     order = {i: n for n, (i, _) in enumerate(ordered)}
@@ -346,7 +346,7 @@ def collect(lines: list[tuple[int, TraceLine]], run_dir: str, env_dir: str) -> l
     evidences.sort(key=lambda ev: max(order[i] for i in ev.line_ids))
     for ev in evidences:
         ev.line_ids = sorted(set(ev.line_ids) | {pairs[i] for i in ev.line_ids if i in pairs})
-        if ev.domain in ("sistema_arquivos", "bibliotecas") and not ev.noise:
+        if ev.domain in ("filesystem", "libraries") and not ev.noise:
             paths = ev.detail.get("paths") or [ev.detail.get("path") or ev.subject]
             reasons = [noise.reason(p) for p in paths]
             if reasons and all(reasons):
@@ -367,76 +367,84 @@ def facts_for(ev: Evidence) -> list[FactSpec]:
     match ev.kind:
         case "file_missing":
             return [
-                obs("existência", "ausente"),
-                unknown("conteúdo esperado", "o binário procurou o arquivo; o formato não é visto"),
+                obs("existence", "absent"),
+                unknown(
+                    "expected content", "the binary looked for the file; its format is not observed"
+                ),
             ]
         case "io_empty" if ev.detail.get("bytes_read") == 0:
-            return [obs("acesso", "leitura de 0 bytes")]
+            return [obs("access", "0-byte read")]
         case "file_read":
-            return [obs("acesso", "lido")]
+            return [obs("access", "read")]
         case "file_written":
-            access = "lido e escrito" if ev.detail.get("also_read") else "escrito"
-            return [obs("acesso", access)]
+            access = "read and written" if ev.detail.get("also_read") else "written"
+            return [obs("access", access)]
         case "file_present" | "file_opened":
-            return [obs("existência", "presente")]
+            return [obs("existence", "present")]
         case "file_error":
-            return [obs("acesso", f"falhou: {ev.detail.get('errno')}")]
+            return [obs("access", f"failed: {ev.detail.get('errno')}")]
         case "library_error":
-            return [obs("acesso", f"falhou: {ev.detail['errno']}")]
+            return [obs("access", f"failed: {ev.detail['errno']}")]
         case "library_opened" | "library_present":
-            return [obs("disponibilidade", "disponível")]
+            return [obs("availability", "available")]
         case "library_missing":
             return [
-                obs("disponibilidade", "ausente"),
-                unknown("semântica", "funções e comportamento esperados da biblioteca"),
+                obs("availability", "absent"),
+                unknown("semantics", "functions and behavior expected from the library"),
             ]
         case "process_spawned":
-            return [obs("processos filhos criados", str(ev.detail["count"]))]
+            return [obs("child processes created", str(ev.detail["count"]))]
         case "thread_spawned":
-            return [obs("threads criadas", str(ev.detail["count"]))]
+            return [obs("threads created", str(ev.detail["count"]))]
         case "session_created":
-            return [obs("nova sessão (setsid)", "sim")]
+            return [obs("new session (setsid)", "yes")]
         case "program_executed":
             err = ev.detail.get("errno")
-            return [obs("executado", f"falhou: {err}" if err else "sim")]
+            return [obs("executed", f"failed: {err}" if err else "yes")]
         case "connect_attempt":
             err = ev.detail.get("errno")
             if err in ("EINPROGRESS", "EALREADY"):
-                value, note = "pendente", "conclusão da conexão ainda não observada"
+                value, note = "pending", "completion of the connection not yet observed"
             elif ev.detail.get("connected"):
-                value, note = "estabelecida", None
+                value, note = "established", None
             elif err in _BLOCKED_ERRNOS and s.startswith("AF_INET"):
-                value = f"bloqueada pelo ambiente de análise ({err})"
-                note = "a rede é cortada pelo executor (unshare -Un): nada se conclui do serviço"
+                value = f"blocked by the analysis environment ({err})"
+                note = (
+                    "the network is cut by the executor (unshare -Un):"
+                    " nothing can be concluded about the service"
+                )
             else:
-                value, note = f"falhou ({err})", None
+                value, note = f"failed ({err})", None
             return [
-                obs("conexão", value, note),
-                unknown("resposta esperada", "o que o binário faria com a resposta não foi visto"),
+                obs("connection", value, note),
+                unknown(
+                    "expected response",
+                    "what the binary would do with the response was not observed",
+                ),
             ]
         case "system_query":
-            return [obs("consultado", "sim")]
+            return [obs("queried", "yes")]
     return []
 
 
 def diagnose(status: str, exit_code, term_signal, evidences: list[Evidence], unparsed: int) -> str:
     """Diagnóstico determinístico da execução. Nunca afirma ausência de comportamento."""
     if status == "refused":
-        return "não executada: recusada pela política (nada rodou)"
+        return "not executed: refused by the policy (nothing ran)"
     if status == "executor_error":
-        return "falha do ambiente de análise: nada se conclui sobre o binário"
+        return "analysis environment failure: nothing can be concluded about the binary"
     if status == "running":
-        return "execução sem término registrado"
+        return "run without a recorded end"
 
     parts = []
     if status == "timeout":
-        parts.append("encerrada por timeout: o comportamento observado pode estar incompleto")
+        parts.append("stopped by timeout: the observed behavior may be incomplete")
     elif term_signal:
-        parts.append(f"terminou pelo sinal {term_signal}")
+        parts.append(f"terminated by signal {term_signal}")
     elif exit_code == 0:
-        parts.append("execução completa (exit 0)")
+        parts.append("run complete (exit 0)")
     else:
-        parts.append(f"terminou com erro (exit {exit_code})")
+        parts.append(f"terminated with an error (exit {exit_code})")
 
     real = [e for e in evidences if not e.noise]
     if status != "completed" or exit_code != 0:
@@ -446,11 +454,11 @@ def diagnose(status: str, exit_code, term_signal, evidences: list[Evidence], unp
         libs_missing = [e.subject for e in real if e.kind == "library_missing"]
         if env_missing:
             parts.append(
-                "possível causa: arquivo esperado ausente no ambiente simulado: "
+                "possible cause: expected file missing from the simulated environment: "
                 + ", ".join(env_missing)
             )
         if libs_missing:
-            parts.append("possível causa: biblioteca ausente: " + ", ".join(libs_missing))
+            parts.append("possible cause: missing library: " + ", ".join(libs_missing))
     blocked = [
         e
         for e in real
@@ -459,9 +467,9 @@ def diagnose(status: str, exit_code, term_signal, evidences: list[Evidence], unp
         and e.detail.get("errno") in _BLOCKED_ERRNOS
     ]
     if blocked:
-        parts.append(f"{len(blocked)} destino(s) de rede bloqueado(s) pelo ambiente de análise")
+        parts.append(f"{len(blocked)} network destination(s) blocked by the analysis environment")
     if any(e.kind == "trace_gap" for e in real):
-        parts.append("chamada incompleta no trace: cobertura parcial")
+        parts.append("incomplete call in the trace: partial coverage")
     if unparsed:
-        parts.append(f"{unparsed} linha(s) do trace não interpretadas: cobertura parcial")
+        parts.append(f"{unparsed} trace line(s) not interpreted: partial coverage")
     return "; ".join(parts)

@@ -1,19 +1,19 @@
 {
-  "aviso": "SIMULADO. Fatos escritos à mão para validar a estrutura do modelo antes do angr existir (decisão Q10). Descrevem o que a execução simbólica sugeriria a partir do código de corpus/net_probe.c. Não são evidência.",
+  "notice": "SIMULATED. Hand-written facts that validate the model structure before angr exists (decision Q10). They describe what symbolic execution would suggest from the code in corpus/net_probe.c. They are not evidence.",
   "facts": [
     {
-      "domain": "servicos",
+      "domain": "services",
       "subject": "AF_INET 192.0.2.1:80",
-      "attribute": "condição de desvio",
-      "value": "se a conexão for estabelecida, imprime 'conectou' e sai com 1; senão sai com 0",
-      "note": "simulado: desvio sobre o retorno de connect(); o caminho 'conectou' fica escondido sem rede"
+      "attribute": "branch condition",
+      "value": "if the connection is established, prints 'connected' and exits with 1; otherwise exits with 0",
+      "note": "simulated: branch on the return value of connect(); the 'connected' path stays hidden without network"
     },
     {
-      "domain": "servicos",
+      "domain": "services",
       "subject": "AF_INET 192.0.2.1:80",
-      "attribute": "dados enviados",
-      "value": "nenhum: o programa não envia nem lê dados depois de conectar",
-      "note": "simulado"
+      "attribute": "data sent",
+      "value": "none: the program neither sends nor reads data after connecting",
+      "note": "simulated"
     }
   ]
 }

@@ -17,10 +17,10 @@ MAX_BYTES = 4 * 1024 * 1024
 
 def _parse(data):
     if not isinstance(data, dict) or not isinstance(data.get("traces"), dict):
-        raise ValueError("informe um objeto JSON com traces por PID")
+        raise ValueError("provide a JSON object with traces per PID")
     name = data.get("scenario")
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", name):
-        raise ValueError("scenario deve ter 1 a 48 caracteres minúsculos, números, _ ou -")
+        raise ValueError("scenario must have 1 to 48 lowercase letters, digits, _ or -")
     for key in ("run_dir", "env_dir"):
         path = data.get(key)
         if (
@@ -31,32 +31,32 @@ def _parse(data):
             or not path.isprintable()
             or posixpath.normpath(path) != path
         ):
-            raise ValueError(f"{key} deve ser um caminho absoluto normalizado")
+            raise ValueError(f"{key} must be a normalized absolute path")
     if posixpath.commonpath([data["run_dir"], data["env_dir"]]) in (
         data["run_dir"],
         data["env_dir"],
     ):
-        raise ValueError("run_dir e env_dir devem ser diretórios separados")
+        raise ValueError("run_dir and env_dir must be separate directories")
     records = []
     for pid, lines in data["traces"].items():
         if not re.fullmatch("[1-9][0-9]{0,8}", pid) or not isinstance(lines, list) or not lines:
-            raise ValueError("cada PID deve ter uma lista não vazia de linhas")
+            raise ValueError("each PID must have a non-empty list of lines")
         for index, raw in enumerate(lines, 1):
             if not isinstance(raw, str) or not raw or "\n" in raw or "\r" in raw:
-                raise ValueError("cada entrada deve ser uma linha de trace")
+                raise ValueError("each entry must be one trace line")
             records.append((f"trace.{pid}", parse_line(raw, int(pid), index)))
     root = find_root_pid([t for _, t in records])
     main = [t for _, t in records if t.pid == root]
     if not main or main[0].name != "execve" or main[0].retval != "0":
-        raise ValueError("esperado um único processo raiz iniciado por execve bem-sucedido")
+        raise ValueError("expected a single root process started by a successful execve")
     end = main[-1]
     if end.kind not in (LineKind.EXIT, LineKind.KILLED):
-        raise ValueError("trace sem término do processo raiz")
+        raise ValueError("trace has no end for the root process")
     code = int(end.retval) if end.kind is LineKind.EXIT else None
     if code is not None and not 0 <= code <= 255:
-        raise ValueError("código de saída inválido no trace")
+        raise ValueError("invalid exit code in the trace")
     if "exit_code" in data and (type(data["exit_code"]) is not int or data["exit_code"] != code):
-        raise ValueError("exit_code incompatível com o trace")
+        raise ValueError("exit_code does not match the trace")
     return f"sim-{name}", root, code, end.name, records
 
 
@@ -65,11 +65,11 @@ def import_run(conn, config, path: Path):
     with path.open("rb") as f:
         raw = f.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise ValueError("arquivo de simulação acima de 4 MiB")
+        raise ValueError("simulation file larger than 4 MiB")
     try:
         data = json.loads(raw)
     except RecursionError as e:
-        raise ValueError("JSON muito profundo") from e
+        raise ValueError("JSON nested too deeply") from e
     sid, root, code, signal, records = _parse(data)
     now = samples.now()
     with db.immediate(conn):
@@ -77,7 +77,7 @@ def import_run(conn, config, path: Path):
         conn.execute(
             "INSERT INTO samples(id,sha256,original_name,size,stored_path,created_at)"
             " VALUES(?,?,?,0,'',?) ON CONFLICT(id) DO NOTHING",
-            (sid, "scenario:" + sid, "SIMULADO · " + data["scenario"], now),
+            (sid, "scenario:" + sid, "SIMULATED · " + data["scenario"], now),
         )
         seq, label = runs.next_label(conn, sid)
         metadata = {"env_dir": data["env_dir"], "input_sha256": hashlib.sha256(raw).hexdigest()}

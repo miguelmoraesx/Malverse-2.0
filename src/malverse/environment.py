@@ -28,7 +28,7 @@ MAX_FILE = 1024 * 1024
 
 def validate_name(name: str) -> str:
     if not NAME.match(name or ""):
-        raise ValueError(f"nome de arquivo inválido para o ambiente: {name!r}")
+        raise ValueError(f"invalid file name for the environment: {name!r}")
     return name
 
 
@@ -140,9 +140,9 @@ def _refuse_during_run(conn) -> None:
     r = active_run(conn)
     if r is not None:
         raise RuntimeError(
-            f"há uma execução em andamento ({r['label']}, iniciada em {r['started_at']}): espere"
-            " terminar para mudar o ambiente. Se o processo morreu sem registrar o fim, este"
-            " bloqueio expira sozinho em timeout + 2 min."
+            f"a run is in progress ({r['label']}, started at {r['started_at']}): wait for it to"
+            " finish before changing the environment. If its process died without recording the"
+            " end, this lock expires on its own after timeout + 2 min."
         )
 
 
@@ -162,7 +162,7 @@ def put(conn: sqlite3.Connection, config: Config, name: str, data: bytes) -> dic
     """Cria ou altera um arquivo do ambiente e registra a mudança (origem: interface)."""
     validate_name(name)
     if len(data) > MAX_FILE:
-        raise ValueError("arquivo grande demais para o ambiente simulado (máx. 1 MiB)")
+        raise ValueError("file too large for the simulated environment (max. 1 MiB)")
     with db.immediate(conn):
         _refuse_during_run(conn)
         _sync(conn, config, "detectado")  # o que mudou por fora antes fica registrado como tal
@@ -187,19 +187,19 @@ def read(config: Config, name: str, limit: int = MAX_FILE) -> str:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError as e:
-        raise FileNotFoundError(f"arquivo não existe no ambiente: {name}") from e
+        raise FileNotFoundError(f"file does not exist in the environment: {name}") from e
     except OSError as e:  # ELOOP: é um link simbólico, que nunca é seguido
-        raise ValueError(f"{name} não é um arquivo regular (link simbólico?): não é lido") from e
+        raise ValueError(f"{name} is not a regular file (symbolic link?): not read") from e
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise ValueError(f"{name} não é um arquivo regular: não é lido")
+            raise ValueError(f"{name} is not a regular file: not read")
         data = f.read(limit + 1)
         if len(data) > limit:
-            raise ValueError("arquivo grande demais para edição integral")
+            raise ValueError("file too large to edit in full")
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as e:
-            raise ValueError("arquivo não é texto UTF-8 válido para edição") from e
+            raise ValueError("file is not valid UTF-8 text for editing") from e
 
 
 def changes(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:

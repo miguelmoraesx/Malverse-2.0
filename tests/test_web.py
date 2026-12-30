@@ -10,6 +10,7 @@ import urllib.parse
 import pytest
 from conftest import CORPUS_SRC, requires_isolation
 
+from malverse import model
 from malverse.config import load_config
 from malverse.web.server import make_server
 
@@ -113,7 +114,7 @@ def test_build_run_and_inspect_corpus_binary(web):
     assert status == 200
     assert d["summary"]["syscalls"] > 0
     assert any(p.endswith("/env/config_check.conf") for p in d["summary"]["enoent"])
-    assert "configuração ausente" in d["stderr"]
+    assert "missing configuration" in d["stderr"]
     assert any(t["errno"] == "ENOENT" for t in d["lines"])
 
 
@@ -159,7 +160,7 @@ def test_model_endpoint_follows_the_q5_cycle(web):
     _, r2 = web.req("POST", f"/api/samples/{sid}/runs", body={"timeout": 10})
     _, d = web.req("GET", f"/api/samples/{sid}/runs/{r2['label']}")
     assert d["run"]["model_version"] == 2 and d["produced_version"] == 3
-    assert d["run"]["diagnosis"].startswith("execução completa")
+    assert d["run"]["diagnosis"].startswith("run complete")
 
     _, m = web.req("GET", f"/api/samples/{sid}/model")
     assert m["latest"] == 3 and [v["cause_kind"] for v in m["versions"]] == [
@@ -168,9 +169,9 @@ def test_model_endpoint_follows_the_q5_cycle(web):
         "env_change",
         "run",
     ]
-    assert any(f["attribute"] == "acesso" and f["value"] == "lido" for f in m["facts"])
+    assert any(f["attribute"] == "access" and f["value"] == "read" for f in m["facts"])
     _, m1 = web.req("GET", f"/api/samples/{sid}/model?version=1")
-    assert any(f["value"] == "ausente" for f in m1["facts"])
+    assert any(f["value"] == "absent" for f in m1["facts"])
 
     status, sim = web.req("POST", f"/api/samples/{sid}/simulate")
     assert status == 200 and sim["version"] == 4
@@ -223,8 +224,73 @@ def test_web_history_metrics_comparison_and_virtual_run_refusal(web):
         web.req("GET", base + "/compare/RUN-001/RUN-002")[1]["runs"][0]["only"][0]["kind"]
         == "file_missing"
     )
-    q = urllib.parse.urlencode({"subject": "<env>/config.conf", "attribute": "existência"})
+    q = urllib.parse.urlencode({"subject": "<env>/config.conf", "attribute": "existence"})
     status, history = web.req("GET", base + "/history?" + q)
     assert status == 200 and len(history) == 2 and history[0]["lines"][0]["line_no"] == 2
     assert web.req("GET", base + "/history")[0] == 400
     assert web.req("GET", base + "/model?real=1")[1]["diff"]["added"] == []
+
+
+@requires_isolation
+def test_api_speaks_portuguese_on_request_and_english_by_default(web):
+    web.req("POST", "/api/corpus/build")
+    _, s = web.req("POST", "/api/corpus/config_check/submit")
+    sid = s["id"]
+    web.req("POST", f"/api/samples/{sid}/runs", body={"timeout": 10})
+    _, d_en = web.req("GET", f"/api/samples/{sid}/runs/RUN-001")
+    assert d_en["run"]["diagnosis"].startswith("terminated with an error (exit 2)")
+
+    pt = {"X-Malverse-Lang": "pt"}
+    _, d_pt = web.req("GET", f"/api/samples/{sid}/runs/RUN-001", headers=pt)
+    assert d_pt["run"]["diagnosis"] == (
+        "terminou com erro (exit 2); possível causa: arquivo esperado ausente no ambiente"
+        " simulado: <env>/config_check.conf"
+    )
+    _, m_pt = web.req("GET", f"/api/samples/{sid}/model", headers=pt)
+    assert any(f["attribute"] == "existência" and f["value"] == "ausente" for f in m_pt["facts"])
+    assert m_pt["versions"][0]["cause"].startswith("modelo vazio")
+    # identificadores não são traduzidos: o front depende deles
+    assert {f["domain"] for f in m_pt["facts"]} <= set(model.DOMAINS)
+    assert {f["provenance"] for f in m_pt["facts"]} <= set(model.PROVENANCES)
+
+    status, err = web.req("GET", f"/api/samples/{sid}/runs/RUN-999", headers=pt)
+    assert status == 404 and err["error"].startswith("execução não encontrada")
+
+
+def test_every_core_vocabulary_term_has_a_portuguese_translation():
+    from malverse import i18n
+
+    for attr in model.OBSERVED_ATTRIBUTES:
+        assert i18n.to_pt(attr) != attr, attr
+    for f in json.loads((CORPUS_SRC / "simulado" / "config_check.json").read_text())["facts"]:
+        for key in ("attribute", "value", "note"):
+            assert i18n.to_pt(f[key]) != f[key], f[key]
+    assert i18n.to_pt("failed: ENOENT") == "falhou: ENOENT"
+    assert i18n.to_pt("something new") == "something new"  # sem tradução: fica em inglês
+
+
+def test_portuguese_view_keeps_raw_keys_for_follow_up_queries(web):
+    """O front consulta /history com os identificadores originais, mesmo com a tela em PT."""
+    from malverse import db, replay
+
+    cfg = load_config(web.workspace)
+    conn = db.connect(cfg)
+    try:
+        for name in ("ausente", "presente"):
+            replay.import_run(conn, cfg, CORPUS_SRC / "traces" / f"{name}.json")
+    finally:
+        conn.close()
+    pt = {"X-Malverse-Lang": "pt"}
+    _, m = web.req("GET", "/api/samples/sim-config/model", headers=pt)
+    fact = next(f for f in m["facts"] if f["attribute"] == "existência")
+    raw = fact["_raw"]
+    assert raw["attribute"] == "existence" and raw["value"] == "present"
+    q = urllib.parse.urlencode(
+        {
+            "subject": raw.get("subject", fact["subject"]),
+            "attribute": raw["attribute"],
+            "domain": fact["domain"],
+        }
+    )
+    status, history = web.req("GET", "/api/samples/sim-config/history?" + q, headers=pt)
+    assert status == 200 and [h["value"] for h in history] == ["ausente", "presente"]

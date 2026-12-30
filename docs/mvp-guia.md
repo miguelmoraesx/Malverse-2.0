@@ -117,7 +117,7 @@ uv run malverse run $ID                                        # RUN-001  comple
 uv run malverse show $ID RUN-001                               # diagnóstico, ENOENT, "rodou com a v0; gerou a v1"
 uv run malverse model $ID                                      # v1: config_check.conf ausente (observado)
 
-uv run malverse env set config_check.conf --text "modo=teste"  # v2: presente (assumido)
+uv run malverse env set config_check.conf --text "mode=test"   # v2: present (assumido)
 uv run malverse run $ID                                        # RUN-002  completed  exit=0  → v3
 uv run malverse run $ID                                        # RUN-003: sem fatos novos
 uv run malverse model $ID --version 1                          # a v1 continua consultável
@@ -195,8 +195,10 @@ O coletor (`evidence.py`) lê as `trace_lines` e agrupa em evidências. Cada evi
 | `execution_end` | `exited with N` ou `killed by SIG…` do processo raiz |
 
 A run também ganha um **diagnóstico** de uma linha, por exemplo:
-- "terminou com erro (exit 2); possível causa: arquivo esperado ausente no ambiente simulado: `<env>/config_check.conf`";
-- "encerrada por timeout: o comportamento observado pode estar incompleto".
+- "terminated with an error (exit 2); possible cause: expected file missing from the simulated environment: `<env>/config_check.conf`";
+- "stopped by timeout: the observed behavior may be incomplete".
+
+(A CLI e o núcleo falam inglês; na interface web em português, o servidor traduz esses textos.)
 
 ### 6.5 Atualizar o modelo de ambiente
 
@@ -209,10 +211,10 @@ Cada evidência vira fatos. Se o conjunto de fatos mudou, nasce uma nova versão
 **Fato:** uma afirmação sobre o ambiente que o binário espera, no formato `(domínio, sujeito, atributo) = valor`:
 
 ```
-sistema_arquivos  <env>/config_check.conf  existência = ausente                       [observado]
-sistema_arquivos  <env>/config_check.conf  conteúdo esperado = ?                      [desconhecido]
-servicos          AF_INET 192.0.2.1:80     conexão = bloqueada pelo ambiente (ENETUNREACH) [observado]
-processos         árvore de processos      processos filhos criados = 1               [observado]
+filesystem  <env>/config_check.conf  existence = absent                       [observado]
+filesystem  <env>/config_check.conf  expected content = ?                     [desconhecido]
+services    AF_INET 192.0.2.1:80     connection = blocked by the analysis environment (ENETUNREACH) [observado]
+processes   process tree             child processes created = 1              [observado]
 ```
 
 **Domínios:** bibliotecas, sistema de arquivos, processos, serviços e rede, propriedades do sistema. São os ramos da árvore do modelo de ambiente do README.
@@ -265,6 +267,8 @@ Todos os comandos aceitam `--workspace <pasta>`. O padrão é `$MALVERSE_HOME`, 
 ```bash
 uv run malverse serve            # abre o navegador em http://127.0.0.1:8765
 ```
+
+**Idioma:** a interface abre em inglês e tem o botão **English/Português** na barra superior. A escolha fica salva no navegador. Em português, o servidor também traduz o que vem do núcleo (diagnósticos, fatos, erros), via `src/malverse/i18n.py`; um texto sem tradução aparece em inglês.
 
 **Barra lateral, em 4 passos:**
 1. **Corpus:** compilar e registrar.
@@ -364,7 +368,7 @@ Todos ficam em `src/malverse/`:
 1. **Nada é apagado.** Os fatos só se acumulam, e triggers do banco recusam UPDATE e DELETE. Por isso dá para ver qualquer versão antiga.
 2. **Falha da ferramenta não é comportamento do binário.** `executor_error` e `refused` não geram fatos.
 3. **Não ter visto não significa não existir.** O diagnóstico nunca diz "nenhum comportamento"; um timeout é "possivelmente incompleto".
-4. **Palpite não esconde observação.** Sugestões manuais do comando `simulate` não podem usar os atributos do coletor (`existência`, `acesso`, `conexão`…).
+4. **Palpite não esconde observação.** Sugestões manuais do comando `simulate` não podem usar os atributos do coletor (`existence`, `access`, `connection`…).
 5. **A autoria exige evidência.** O manifesto registra o estado final. A CLI e a web recusam mudanças durante uma execução nativa. Mudanças externas sem escrita correspondente no trace ficam com autoria indeterminada.
 6. **Os fatos são determinísticos.** Nada de pid, descritor ou horário no sujeito ou no valor. Assim, runs iguais dão fatos iguais e o modelo converge.
 7. **Links simbólicos em `data/env/` nunca são seguidos.** Eles são registrados, mas nunca lidos.
@@ -384,7 +388,7 @@ O modelo de ameaça completo está em [`mvp.md`](mvp.md#modelo-de-ameaça-do-mvp
 ## 15. Testes
 
 ```bash
-uv run pytest -q
+uv run pytest -q          # 126 testes
 uv run ruff check src tests
 uv run ruff format src tests
 ```
@@ -411,11 +415,11 @@ Os testes de integração rodam o corpus de verdade com `strace` e `unshare`. Se
 | Toda run vira `executor_error` e a pré-checagem falha | `unshare -Un` bloqueado pelo kernel ou pelo AppArmor | Teste `unshare -Un true`. No Ubuntu, a variante `-r` costuma ser bloqueada por `kernel.apparmor_restrict_unprivileged_userns=1`; o MalVerse usa `-Un` justamente por isso |
 | `strace: unrecognized option '--kill-on-exit'` | strace antigo | Atualize o strace (testado com 6.19) |
 | `corpus build` falha | Falta `cc` ou `make` | `sudo apt install build-essential` |
-| `refused: fora da lista permitida` | O binário não é do corpus | É o esperado. Só o corpus executa no MVP |
-| `erro: banco com schema vN` | Banco de uma versão mais nova da ferramenta | Use outro `--workspace` ou atualize o código |
+| `reason: not in the allowlist` | O binário não é do corpus | É o esperado. Só o corpus executa no MVP |
+| `error: database has schema vN` | Banco de uma versão mais nova da ferramenta | Use outro `--workspace` ou atualize o código |
 | Modelo sem as runs antigas | Banco criado no MVP-0: runs antigas não são coletadas | Recomece com um `data/` novo (`rm -rf data`) |
-| `há uma execução em andamento` ao mudar o ambiente | Outra run está rodando (ou morreu sem registrar o fim) | Espere a run terminar. Uma run órfã deixa de bloquear sozinha após timeout + 2 min |
-| `não deu para abrir a porta 8765` | Porta ocupada | `malverse serve --port 9000` |
+| `a run is in progress` ao mudar o ambiente | Outra run está rodando (ou morreu sem registrar o fim) | Espere a run terminar. Uma run órfã deixa de bloquear sozinha após timeout + 2 min |
+| `error: could not open port 8765` | Porta ocupada | `malverse serve --port 9000` |
 
 ## 17. Limites conhecidos e próximos passos
 

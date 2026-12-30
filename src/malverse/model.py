@@ -21,30 +21,36 @@ from malverse.config import Config
 from malverse.schemas import LineKind, TraceLine
 
 PROVENANCES = ("observado", "sugerido_simbolico", "assumido", "desconhecido")
-DOMAINS = ("bibliotecas", "sistema_arquivos", "processos", "servicos", "propriedades_sistema")
+DOMAINS = ("libraries", "filesystem", "processes", "services", "system")
 DOMAIN_LABELS = {
-    "bibliotecas": "Bibliotecas",
-    "sistema_arquivos": "Sistema de arquivos",
-    "processos": "Processos",
-    "servicos": "Serviços e rede",
-    "propriedades_sistema": "Propriedades do sistema",
+    "libraries": "Libraries",
+    "filesystem": "Filesystem",
+    "processes": "Processes",
+    "services": "Services and network",
+    "system": "System properties",
+}
+PROVENANCE_LABELS = {
+    "observado": "observed",
+    "sugerido_simbolico": "symbolic suggestion",
+    "assumido": "assumed",
+    "desconhecido": "unknown",
 }
 # Atributos que só o coletor e o ambiente escrevem. O simulado não pode usá-los (A4).
 OBSERVED_ATTRIBUTES = frozenset(
     {
-        "existência",
-        "acesso",
-        "conteúdo esperado",
-        "conteúdo",
-        "disponibilidade",
-        "semântica",
-        "processos filhos criados",
-        "threads criadas",
-        "nova sessão (setsid)",
-        "executado",
-        "conexão",
-        "resposta esperada",
-        "consultado",
+        "existence",
+        "access",
+        "expected content",
+        "content",
+        "availability",
+        "semantics",
+        "child processes created",
+        "threads created",
+        "new session (setsid)",
+        "executed",
+        "connection",
+        "expected response",
+        "queried",
     }
 )
 _KEY = ("domain", "subject", "attribute")
@@ -103,7 +109,7 @@ def view(conn, sample_id, version=None, include_noise=False, real_only=False) ->
         else:
             row = _version_row(conn, sample_id, version)
             if row is None:
-                raise LookupError(f"versão do modelo não existe: v{version}")
+                raise LookupError(f"model version does not exist: v{version}")
             last = row["last_fact_id"]
     out = []
     for r in _view_rows(conn, sample_id, last):
@@ -133,7 +139,7 @@ def versions(conn: sqlite3.Connection, sample_id: str) -> list[dict]:
             {
                 "version": 0,
                 "cause_kind": "inicial",
-                "cause": "modelo vazio: ainda não sabemos quase nada sobre o binário",
+                "cause": "empty model: we still know almost nothing about the binary",
                 "run_id": None,
                 "run_label": None,
                 "last_fact_id": 0,
@@ -173,7 +179,7 @@ def diff(
 def _insert_fact(conn, sample_id, spec, *, source_kind, noise_flag=False, simulated=False,
                  run_id=None, evidence_id=None, env_change_id=None, note=None) -> int:  # fmt: skip
     if spec.provenance not in PROVENANCES:
-        raise ValueError(f"proveniência inválida: {spec.provenance}")
+        raise ValueError(f"invalid provenance: {spec.provenance}")
     cur = conn.execute(
         "INSERT INTO facts (sample_id, domain, subject, attribute, value, provenance, noise,"
         " simulated, source_kind, run_id, evidence_id, env_change_id, note, created_at)"
@@ -205,7 +211,7 @@ def _ensure_v0(conn, sample_id: str) -> None:
             " digest, created_at) VALUES (?, 0, 'inicial', ?, 0, ?, ?)",
             (
                 sample_id,
-                "modelo vazio: ainda não sabemos quase nada sobre o binário",
+                "empty model: we still know almost nothing about the binary",
                 _digest([]),
                 samples.now(),
             ),
@@ -247,14 +253,14 @@ def _maybe_version(conn, sample_id: str, cause_kind: str, cause: str, run_id=Non
     return version
 
 
-_ACTION_PT = {"created": "criado", "modified": "alterado", "deleted": "apagado"}
+_ACTION_EN = {"created": "created", "modified": "modified", "deleted": "deleted"}
 
 
 def _content_value(sha: str | None) -> str:
     if not sha:
-        return "nenhum (arquivo apagado)"
+        return "none (file deleted)"
     if sha.startswith("link:"):
-        return "link simbólico (não seguido)"
+        return "symbolic link (not followed)"
     return sha[:12]
 
 
@@ -268,18 +274,18 @@ def _facts_from_run_env_changes(conn, run) -> None:
             "SELECT id FROM evidence WHERE run_id=? AND kind='file_written' AND subject=?",
             (run["id"], subject),
         ).fetchone()
-        note = f"{_ACTION_PT[c['action']]} durante a {run['label']}. "
+        note = f"{_ACTION_EN[c['action']]} during {run['label']}. "
         note += (
-            "Escrita da amostra confirmada. O manifesto mostra o estado final."
+            "Write by the sample confirmed. The manifest shows the final state."
             if write
-            else "Autoria indeterminada."
+            else "Authorship undetermined."
         )
         present = c["action"] != "deleted"
         for attr, value in (
-            ("existência", "presente" if present else "ausente"),
-            ("conteúdo", _content_value(c["sha256"])),
+            ("existence", "present" if present else "absent"),
+            ("content", _content_value(c["sha256"])),
         ):
-            spec = evidence.FactSpec("sistema_arquivos", subject, attr, value, "observado")
+            spec = evidence.FactSpec("filesystem", subject, attr, value, "observado")
             _insert_fact(
                 conn,
                 run["sample_id"],
@@ -304,20 +310,20 @@ def apply_env_change(conn, change_id: int) -> list[int]:
         return []
 
     note = (
-        "preparado pelo analista (interface)"
+        "prepared by the analyst (interface)"
         if c["origin"] == "interface"
-        else "mudança feita fora da ferramenta, detectada antes da run: tratada como preparação"
+        else "change made outside the tool, detected before the run: treated as preparation"
     )
     if c["action"] == "created":
-        attrs = [("existência", "presente"), ("conteúdo", content)]
+        attrs = [("existence", "present"), ("content", content)]
     elif c["action"] == "modified":
-        attrs = [("conteúdo", content)]  # M3: editar só muda o conteúdo
+        attrs = [("content", content)]  # M3: editar só muda o conteúdo
     else:
-        attrs = [("existência", "ausente"), ("conteúdo", content)]
+        attrs = [("existence", "absent"), ("content", content)]
     affected = [
         r[0]
         for r in conn.execute(
-            "SELECT DISTINCT sample_id FROM facts WHERE domain = 'sistema_arquivos'"
+            "SELECT DISTINCT sample_id FROM facts WHERE domain = 'filesystem'"
             " AND subject = ? AND simulated=0 ORDER BY sample_id",
             (subject,),
         )
@@ -325,12 +331,12 @@ def apply_env_change(conn, change_id: int) -> list[int]:
     created = []
     for sample_id in affected:
         for attr, value in attrs:
-            spec = evidence.FactSpec("sistema_arquivos", subject, attr, value, "assumido")
+            spec = evidence.FactSpec("filesystem", subject, attr, value, "assumido")
             _insert_fact(
                 conn, sample_id, spec, source_kind="env_change", env_change_id=change_id, note=note
             )
         v = _maybe_version(
-            conn, sample_id, "env_change", f"ambiente: {c['name']} {_ACTION_PT[c['action']]}"
+            conn, sample_id, "env_change", f"environment: {c['name']} {_ACTION_EN[c['action']]}"
         )
         if v is not None:
             created.append(v)
@@ -371,7 +377,7 @@ def ingest_run(conn, config: Config, run_id: int, *, virtual_env: str | None = N
     simulated = samples.is_simulated(run["sample_id"])
     env_dir = virtual_env if simulated else str(config.env_dir)
     if simulated and not virtual_env:
-        raise ValueError("falta o caminho do ambiente virtual")
+        raise ValueError("missing the virtual environment path")
     evs = evidence.collect(lines, run["run_dir"], env_dir) if produces_facts else []
     diagnosis = evidence.diagnose(status, run["exit_code"], run["term_signal"], evs, unparsed)
 
@@ -414,7 +420,7 @@ def ingest_run(conn, config: Config, run_id: int, *, virtual_env: str | None = N
         if ev.subject.startswith("<env>/") and ev.kind != "file_missing":
             origin = prepared.get(ev.subject[len("<env>/") :])
             if origin in ("interface", "detectado", "baseline"):
-                note = "o arquivo foi preparado no ambiente antes da run"
+                note = "the file was prepared in the environment before the run"
         for spec in evidence.facts_for(ev):
             _insert_fact(
                 conn,
@@ -428,7 +434,7 @@ def ingest_run(conn, config: Config, run_id: int, *, virtual_env: str | None = N
                 note=note or spec.note,
             )
     if simulated:
-        diagnosis = "SIMULADO · " + diagnosis
+        diagnosis = "SIMULATED · " + diagnosis
     elif produces_facts:
         _facts_from_run_env_changes(conn, run)
     conn.execute(
@@ -474,20 +480,20 @@ def load_simulated(conn, config: Config, sample_id: str, source_dir: Path) -> in
     s = samples.get(conn, sample_id)
     name = _corpus_name(conn, s.sha256)
     if name is None:
-        raise LookupError("fatos simulados só existem para amostras do corpus")
+        raise LookupError("simulated facts only exist for corpus samples")
     path = Path(source_dir) / f"{name}.json"
     if not path.is_file():
-        raise LookupError(f"não há fatos simulados para {name}: {path}")
+        raise LookupError(f"no simulated facts for {name}: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
     specs = []
     for f in data.get("facts", []):
         if f.get("domain") not in DOMAINS:
-            raise ValueError(f"domínio inválido no simulado: {f.get('domain')!r}")
+            raise ValueError(f"invalid domain in simulated facts: {f.get('domain')!r}")
         attr = (f.get("attribute") or "").strip()
         if not attr or attr.casefold() in {a.casefold() for a in OBSERVED_ATTRIBUTES}:
             raise ValueError(
-                f"atributo {f.get('attribute')!r} é do vocabulário observado: o simulado não pode"
-                " escrever por cima do que foi observado"
+                f"attribute {f.get('attribute')!r} belongs to the observed vocabulary: simulated"
+                " facts cannot overwrite what was observed"
             )
         specs.append(
             evidence.FactSpec(
@@ -506,4 +512,4 @@ def load_simulated(conn, config: Config, sample_id: str, source_dir: Path) -> in
             if old is not None and old["value"] == spec.value and old["simulated"]:
                 continue
             _insert_fact(conn, sample_id, spec, source_kind="simulated", simulated=True)
-        return _maybe_version(conn, sample_id, "simulated", f"fatos simulados: {path.name}")
+        return _maybe_version(conn, sample_id, "simulated", f"simulated facts: {path.name}")

@@ -36,13 +36,13 @@ def test_contradiction_and_confirmation_keep_both_sources(conn, cfg, allowed_sam
     assert stats["version"] == 2 and stats["produced_version"] == 3
     assert stats["counts"]["contradicted"] == 1
     (conflict,) = stats["contradictions"]
-    assert (conflict["before"], conflict["after"]) == ("presente", "ausente")
+    assert (conflict["before"], conflict["after"]) == ("present", "absent")
     assert conflict["evidence_id"] and conflict["env_change_id"]
     third = fake(conn, cfg, sid, missing)
     again = learning.metrics(conn, sid, third.label)
     assert again["counts"]["confirmed"] == 1 and not again["contradictions"]
     assert again["produced_version"] is None
-    h = learning.history(conn, sid, SUBJECT, "existência", "sistema_arquivos")
+    h = learning.history(conn, sid, SUBJECT, "existence", "filesystem")
     assert [f["version"] for f in h] == [1, 2, 3, 3]
     assert [f["transition"] for f in h] == ["new", "changed", "contradicted", "confirmed"]
     assert (h[1]["id"], h[2]["id"]) == (conflict["before_id"], conflict["after_id"])
@@ -78,7 +78,7 @@ def test_replay_is_offline_and_cannot_change_real_facts(conn, cfg, allowed_sampl
     assert all(f["simulated"] for f in model.view(conn, SID))
     assert not (cfg.runs_dir / SID).exists()
     assert not conn.execute("SELECT 1 FROM allowlist WHERE source LIKE 'scenario:%'").fetchone()
-    with pytest.raises(ValueError, match="simulado"):
+    with pytest.raises(ValueError, match="simulated"):
         runs.execute(conn, cfg, SID)
     environment.put(conn, cfg, "config.conf", b"x")
     assert model.current_version(conn, SID) == 2 and model.current_version(conn, sid) == 2
@@ -161,7 +161,7 @@ def test_partial_and_failed_collection_are_not_convergence(conn, cfg, allowed_sa
     assert failed.status == "completed" and stats["counts"] is None
     assert stats["coverage"] == "unavailable"
     assert not conn.execute("SELECT 1 FROM evidence WHERE run_id=?", (failed.id,)).fetchone()
-    with pytest.raises(ValueError, match="coleta"):
+    with pytest.raises(ValueError, match="collection"):
         learning.compare(conn, sid, incomplete.label, failed.label)
 
 
@@ -172,7 +172,7 @@ def test_native_run_reserves_workspace(conn, cfg, allowed_sample):
         def run(self, *args):
             other = db.connect(cfg)
             try:
-                with pytest.raises(RuntimeError, match="em andamento"):
+                with pytest.raises(RuntimeError, match="in progress"):
                     fake(other, cfg, sid)
             finally:
                 other.close()
@@ -197,7 +197,7 @@ def test_api_totals_and_history_beyond_trace_page(conn, cfg, allowed_sample):
     detail = Api(cfg, CORPUS_SRC).run_detail(conn, sid, r.label)
     assert detail["truncated"] and not any(row["errno"] for row in detail["lines"])
     assert detail["summary"]["errors"] == 1
-    (entry,) = learning.history(conn, sid, "/demo/x", "existência")
+    (entry,) = learning.history(conn, sid, "/demo/x", "existence")
     assert entry["lines"][0]["line_no"] == 5002
 
 
@@ -207,9 +207,9 @@ def test_cli_scenarios(tmp_path):
             [sys.executable, "-m", "malverse.cli", "--workspace", str(tmp_path), *args], text=True
         )
 
-    assert "SIMULADO" in cli("import-run", str(ABSENT))
+    assert "SIMULATED" in cli("import-run", str(ABSENT))
     cli("import-run", str(PRESENT))
-    assert "SIMULADO" in cli("show", SID, "RUN-002")
-    assert "trace.202:3" in cli("history", SID, SUBJECT, "--attribute", "acesso")
+    assert "SIMULATED" in cli("show", SID, "RUN-002")
+    assert "trace.202:3" in cli("history", SID, SUBJECT, "--attribute", "access")
     assert json.loads(cli("metrics", SID, "--json"))[1]["counts"]["new"] == 3
     assert json.loads(cli("compare", SID, "RUN-001", "RUN-002", "--json"))["simulated"]

@@ -36,7 +36,8 @@ def connect(config: Config) -> sqlite3.Connection:
     elif version != SCHEMA_VERSION:
         conn.close()
         raise RuntimeError(
-            f"banco com schema v{version}, esta versão espera v{SCHEMA_VERSION}: {config.db_path}"
+            f"database has schema v{version}, this version expects v{SCHEMA_VERSION}:"
+            f" {config.db_path}"
         )
     return conn
 
@@ -45,7 +46,7 @@ def connect(config: Config) -> sqlite3.Connection:
 def immediate(conn: sqlite3.Connection):
     """Transação com trava de escrita desde o início (CLI e interface web podem concorrer)."""
     if conn.in_transaction:
-        raise RuntimeError("transação pendente: quem chama precisa fazer commit antes")
+        raise RuntimeError("pending transaction: the caller must commit first")
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

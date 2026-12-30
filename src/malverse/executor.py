@@ -99,9 +99,11 @@ class LocalStraceExecutor:
             try:
                 r = subprocess.run(argv, capture_output=True, text=True, timeout=10)
             except (OSError, subprocess.TimeoutExpired) as e:
-                raise ExecutorError(f"pré-checagem falhou ({argv[0]}): {e}") from e
+                raise ExecutorError(f"preflight check failed ({argv[0]}): {e}") from e
             if r.returncode != 0:
-                raise ExecutorError(f"pré-checagem falhou ({' '.join(argv)}): {r.stderr.strip()}")
+                raise ExecutorError(
+                    f"preflight check failed ({' '.join(argv)}): {r.stderr.strip()}"
+                )
 
     def strace_version(self) -> str:
         r = subprocess.run([self.strace, "-V"], capture_output=True, text=True, timeout=10)
@@ -148,7 +150,7 @@ class LocalStraceExecutor:
                     preexec_fn=_die_with_parent(os.getpid()),
                 )
             except OSError as e:
-                raise ExecutorError(f"não foi possível iniciar a execução: {e}") from e
+                raise ExecutorError(f"could not start the run: {e}") from e
             try:
                 returncode = proc.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:

@@ -27,70 +27,76 @@ _EXIT_BY_STATUS = {
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="malverse",
-        description="MalVerse 2.0 (MVP): execução com strace, evidências e modelo de ambiente",
+        description="MalVerse 2.0 (MVP): strace execution, evidence and environment model",
     )
-    p.add_argument("--workspace", help="pasta de dados (padrão: $MALVERSE_HOME ou ./data)")
+    p.add_argument("--workspace", help="data folder (default: $MALVERSE_HOME or ./data)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    c = sub.add_parser("corpus", help="corpus sintético benigno")
+    c = sub.add_parser("corpus", help="benign synthetic corpus")
     csub = c.add_subparsers(dest="corpus_cmd", required=True)
-    b = csub.add_parser("build", help="compila o corpus e registra os hashes na lista permitida")
-    b.add_argument("--source", default=str(DEFAULT_CORPUS), help="pasta com os .c e o Makefile")
+    b = csub.add_parser("build", help="compile the corpus and register its hashes in the allowlist")
+    b.add_argument(
+        "--source", default=str(DEFAULT_CORPUS), help="folder with the .c files and the Makefile"
+    )
 
-    s = sub.add_parser("submit", help="registra uma amostra (não executa)")
+    s = sub.add_parser("submit", help="register a sample (does not run it)")
     s.add_argument("path")
 
-    r = sub.add_parser("run", help="executa uma amostra com strace")
+    r = sub.add_parser("run", help="run a sample under strace")
     r.add_argument("sample_id")
-    r.add_argument("--timeout", type=float, help="segundos (padrão: 30)")
+    r.add_argument("--timeout", type=float, help="seconds (default: 30)")
 
-    sh = sub.add_parser("show", help="mostra uma amostra e suas execuções, ou uma execução")
+    sh = sub.add_parser("show", help="show a sample and its runs, or a single run")
     sh.add_argument("sample_id")
-    sh.add_argument("run", nargs="?", help="ex.: RUN-001")
+    sh.add_argument("run", nargs="?", help="e.g. RUN-001")
 
-    imp = sub.add_parser("import-run", help="importa uma execução simulada em JSON, sem rodar ELF")
+    imp = sub.add_parser(
+        "import-run", help="import a simulated run from JSON, without running an ELF"
+    )
     imp.add_argument("path")
-    metrics = sub.add_parser("metrics", help="aprendizado por execução")
+    metrics = sub.add_parser("metrics", help="what each run taught the model")
     metrics.add_argument("sample_id")
     metrics.add_argument("run", nargs="?")
-    history = sub.add_parser("history", help="histórico do sujeito, inclusive confirmações")
+    history = sub.add_parser("history", help="history of a subject, including confirmations")
     history.add_argument("sample_id")
     history.add_argument("subject")
     history.add_argument("--attribute")
     history.add_argument("--domain")
-    compare = sub.add_parser("compare", help="compara evidências de duas execuções")
+    compare = sub.add_parser("compare", help="compare the evidence of two runs")
     compare.add_argument("sample_id")
     compare.add_argument("first")
     compare.add_argument("second")
     compare.add_argument("--noise", action="store_true")
     for command in (metrics, history, compare):
-        command.add_argument("--json", action="store_true", help="saída estruturada")
+        command.add_argument("--json", action="store_true", help="structured output")
 
-    m = sub.add_parser("model", help="mostra o modelo de ambiente de uma amostra")
+    m = sub.add_parser("model", help="show the environment model of a sample")
     m.add_argument("sample_id")
-    m.add_argument("--version", type=int, help="versão (padrão: a mais recente)")
-    m.add_argument("--noise", action="store_true", help="inclui o ruído do loader")
-    m.add_argument("--real", action="store_true", help="esconde os fatos simulados")
+    m.add_argument("--version", type=int, help="version (default: the latest)")
+    m.add_argument("--noise", action="store_true", help="include loader noise")
+    m.add_argument("--real", action="store_true", help="hide simulated facts")
 
-    si = sub.add_parser("simulate", help="carrega fatos simulados (sugerido_simbolico) do corpus")
+    si = sub.add_parser(
+        "simulate", help="load simulated facts (symbolic suggestions) from the corpus"
+    )
     si.add_argument("sample_id")
     si.add_argument("--source", default=str(DEFAULT_CORPUS / "simulado"))
 
-    e = sub.add_parser("env", help="ambiente simulado (data/env/)")
+    e = sub.add_parser("env", help="simulated environment (data/env/)")
     esub = e.add_subparsers(dest="env_cmd", required=True)
-    es = esub.add_parser("set", help="cria ou altera um arquivo (vira fato assumido)")
+    es = esub.add_parser("set", help="create or change a file (becomes an assumed fact)")
     es.add_argument("name")
     src = es.add_mutually_exclusive_group(required=True)
     src.add_argument("--text")
     src.add_argument("--file")
-    er = esub.add_parser("rm", help="apaga um arquivo")
+    er = esub.add_parser("rm", help="delete a file")
     er.add_argument("name")
-    esub.add_parser("ls", help="lista os arquivos e as últimas mudanças")
+    esub.add_parser("ls", help="list the files and the latest changes")
 
-    w = sub.add_parser("serve", help="abre a interface web local (http://127.0.0.1)")
+    w = sub.add_parser("serve", help="open the local web interface (http://127.0.0.1)")
     w.add_argument("--port", type=int, default=8765)
-    w.add_argument("--source", default=str(DEFAULT_CORPUS), help="pasta do corpus")
-    w.add_argument("--no-browser", action="store_true", help="não abre o navegador")
+    w.add_argument("--source", default=str(DEFAULT_CORPUS), help="corpus folder")
+    w.add_argument("--no-browser", action="store_true", help="do not open the browser")
     return p
 
 
@@ -98,7 +104,7 @@ def _cmd_corpus_build(conn, cfg, args) -> int:
     built = corpus.build(conn, cfg, Path(args.source))
     for name, digest in built.items():
         print(f"{name:<14} {digest}")
-    print(f"{len(built)} binários na lista permitida; ambiente em {cfg.env_dir}")
+    print(f"{len(built)} binaries in the allowlist; environment at {cfg.env_dir}")
     return 0
 
 
@@ -117,7 +123,7 @@ def _cmd_run(conn, cfg, args) -> int:
         line += f"  signal={r.term_signal}"
     print(line)
     if r.error:
-        print(f"motivo: {r.error}", file=sys.stderr)
+        print(f"reason: {r.error}", file=sys.stderr)
     return _EXIT_BY_STATUS.get(r.status, 1)
 
 
@@ -129,75 +135,74 @@ def _visible(text):
 def _cmd_show(conn, cfg, args) -> int:
     s = samples.get(conn, args.sample_id)
     if args.run is None:
-        print(f"amostra:   {s.id}")
+        print(f"sample:     {s.id}")
         if not samples.is_simulated(s.id):
-            print(f"sha256:    {s.sha256}")
-        print(f"nome:      {s.original_name} ({s.size} bytes)")
-        print(f"registro:  {s.created_at}")
-        print("execuções:")
+            print(f"sha256:     {s.sha256}")
+        print(f"name:       {s.original_name} ({s.size} bytes)")
+        print(f"registered: {s.created_at}")
+        print("runs:")
         for r in runs.list_for_sample(conn, s.id):
             print(f"  {r.label}  {r.status.value}  exit={r.exit_code}")
         return 0
 
     r = runs.get(conn, s.id, args.run)
     info = runs.summary(conn, r.id)
-    print(f"{r.label} de {s.id} ({s.original_name})")
+    print(f"{r.label} of {s.id} ({s.original_name})")
     print(f"status:    {r.status.value}")
     print(f"exit code: {r.exit_code}")
     if r.term_signal:
-        print(f"sinal:     {r.term_signal}")
+        print(f"signal:    {r.term_signal}")
     if r.error:
-        print(f"motivo:    {r.error}")
-    print(f"processos: {len(info['pids'])} {info['pids']}")
+        print(f"reason:    {r.error}")
+    print(f"processes: {len(info['pids'])} {info['pids']}")
     print(
-        f"syscalls:  {info['syscalls']}  sinais: {info['signals']}"
-        f"  não parseadas: {info['unparsed']}"
+        f"syscalls:  {info['syscalls']}  signals: {info['signals']}  unparsed: {info['unparsed']}"
     )
     row = conn.execute("SELECT diagnosis, model_version FROM runs WHERE id = ?", (r.id,)).fetchone()
-    print(f"diagnóstico: {_visible(row['diagnosis'] or '(não coletado)')}")
+    print(f"diagnosis: {_visible(row['diagnosis'] or '(not collected)')}")
     stats = learning.metrics(conn, s.id, r.label)
     produced = stats["produced_version"]
     if row["model_version"] is not None:
         after = (
-            f"gerou a v{produced}"
+            f"produced v{produced}"
             if produced is not None
             else (
-                "sem fatos novos nesta run"
+                "no new facts in this run"
                 if stats["coverage"] == "complete"
-                else "sem conclusão sobre convergência"
+                else "no conclusion about convergence"
             )
         )
-        print(f"modelo:    rodou com a v{row['model_version']}; {after}")
+        print(f"model:     ran with v{row['model_version']}; {after}")
     _print_metrics(stats)
-    print(f"pasta:     {r.run_dir!r}")
-    print("arquivos não encontrados (ENOENT):")
-    for path in info["enoent"] or ["(nenhum)"]:
+    print(f"folder:    {r.run_dir!r}")
+    print("files not found (ENOENT):")
+    for path in info["enoent"] or ["(none)"]:
         print(f"  {_visible(path)}")
     return 0
 
 
 _TRANSITIONS = {
-    "new": "novo",
-    "confirmed": "confirmado",
-    "changed": "alterado",
-    "contradicted": "contradição",
-    "unknown": "desconhecido",
+    "new": "new",
+    "confirmed": "confirmed",
+    "changed": "changed",
+    "contradicted": "contradiction",
+    "unknown": "unknown",
 }
-_COVERAGE = {"unavailable": "indisponível", "partial": "parcial", "complete": "concluída"}
+_COVERAGE = {"unavailable": "unavailable", "partial": "partial", "complete": "complete"}
 
 
 def _print_metrics(stats):
-    print(f"{stats['label']} · coleta {_COVERAGE[stats['coverage']]}")
+    print(f"{stats['label']} · collection {_COVERAGE[stats['coverage']]}")
     if c := stats["counts"]:
         print(
-            f"  novos {c['new']} · confirmados {c['confirmed']} · alterados {c['changed']}"
-            f" · contradições {c['contradicted']} · desconhecidos no modelo {c['unknown']}"
-            f" · evidências {c['evidence']} de {c['evidence_total']}"
+            f"  new {c['new']} · confirmed {c['confirmed']} · changed {c['changed']}"
+            f" · contradictions {c['contradicted']} · unknown in the model {c['unknown']}"
+            f" · evidence {c['evidence']} of {c['evidence_total']}"
         )
         for x in stats["contradictions"]:
             print(
                 f"  ! {x['subject']!r} · {x['attribute']} · {x['before']!r} → {x['after']!r}"
-                f" (fatos #{x['before_id']} → #{x['after_id']})"
+                f" (facts #{x['before_id']} → #{x['after_id']})"
             )
 
 
@@ -215,15 +220,15 @@ def _cmd_learning(conn, cfg, args):
         print(json.dumps(data, indent=2))
         return 0
     if samples.is_simulated(sid):
-        print("SIMULADO · trace importado")
+        print("SIMULATED · imported trace")
     if args.cmd == "metrics":
         for stats in data:
             _print_metrics(stats)
     elif args.cmd == "history":
         if not data:
-            print("Nenhuma observação para este filtro.")
+            print("No observations for this filter.")
         for f in data:
-            source = f["run_label"] or f["env_origin"] or "simulado"
+            source = f["run_label"] or f["env_origin"] or "simulated"
             value = _visible(f["value"]) if f["value"] is not None else "?"
             print(
                 f"v{f['version']} · {source} · #{f['id']} · {f['domain']} · {f['subject']!r}"
@@ -234,17 +239,15 @@ def _cmd_learning(conn, cfg, args):
             for line in f["lines"]:
                 print(f"  {line['trace_file']}:{line['line_no']}  {line['raw_line']!r}")
     else:
-        env = {True: "diferente", False: "igual", None: "indeterminado"}[
-            data["environment_changed"]
-        ]
-        print(f"Manifesto inicial {env} · {data['common']} evidências em comum")
+        env = {True: "different", False: "same", None: "undetermined"}[data["environment_changed"]]
+        print(f"Initial manifest {env} · {data['common']} evidence in common")
         if data["different_rules"]:
-            print("Atenção, as versões das regras de coleta ou ruído diferem.")
+            print("Warning: the versions of the collection or noise rules differ.")
         for r in data["runs"]:
-            end = f"sinal {r['signal']}" if r["signal"] else f"exit {r['exit_code']}"
+            end = f"signal {r['signal']}" if r["signal"] else f"exit {r['exit_code']}"
             print(
                 f"{r['label']} · {r['status']} · {end}"
-                f" · coleta {_COVERAGE[r['coverage']]} · {len(r['only'])} exclusivas"
+                f" · collection {_COVERAGE[r['coverage']]} · {len(r['only'])} only here"
             )
             for e in r["only"]:
                 print(
@@ -256,8 +259,8 @@ def _cmd_learning(conn, cfg, args):
 
 def _cmd_import(conn, cfg, args):
     r = replay.import_run(conn, cfg, Path(args.path))
-    end = f"sinal={r.term_signal}" if r.term_signal else f"exit={r.exit_code}"
-    print(f"{r.sample_id}  {r.label}  SIMULADO  {end}")
+    end = f"signal={r.term_signal}" if r.term_signal else f"exit={r.exit_code}"
+    print(f"{r.sample_id}  {r.label}  SIMULATED  {end}")
     return 0
 
 
@@ -268,8 +271,8 @@ def _cmd_serve(cfg, args) -> int:
 
     srv = make_server(cfg, Path(args.source), port=args.port)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
-    print(f"MalVerse 2.0 em {url}  (workspace: {cfg.workspace})")
-    print("Ctrl-C para encerrar.")
+    print(f"MalVerse 2.0 at {url}  (workspace: {cfg.workspace})")
+    print("Press Ctrl-C to stop.")
     if not args.no_browser:
         webbrowser.open(url)
     try:
@@ -279,11 +282,12 @@ def _cmd_serve(cfg, args) -> int:
     return 0
 
 
-_PROV = {
-    "observado": "observado",
-    "sugerido_simbolico": "sugerido (simbólico)",
-    "assumido": "assumido",
-    "desconhecido": "desconhecido",
+_PROV = model.PROVENANCE_LABELS
+_ORIGIN = {
+    "interface": "interface",
+    "detectado": "detected",
+    "run": "by the sample",
+    "baseline": "baseline",
 }
 
 
@@ -292,8 +296,8 @@ def _cmd_model(conn, cfg, args) -> int:
     vs = model.versions(conn, s.id)
     version = vs[-1]["version"] if args.version is None else args.version
     facts = model.view(conn, s.id, version, include_noise=args.noise, real_only=args.real)
-    print(f"modelo de ambiente de {s.id} ({s.original_name}), v{version} de v{vs[-1]['version']}")
-    print("versões:")
+    print(f"environment model of {s.id} ({s.original_name}), v{version} of v{vs[-1]['version']}")
+    print("versions:")
     for v in vs:
         mark = "*" if v["version"] == version else " "
         print(f" {mark} v{v['version']:<3} {v['cause']}")
@@ -306,28 +310,28 @@ def _cmd_model(conn, cfg, args) -> int:
         if f["domain"] != current:
             current = f["domain"]
             print(f"\n{model.DOMAIN_LABELS.get(current, current)}")
-        value = "desconhecido" if f["value"] is None else f["value"]
+        value = "unknown" if f["value"] is None else f["value"]
         tags = [_PROV[f["provenance"]]]
         if f["simulated"]:
-            tags.append("SIMULADO")
+            tags.append("SIMULATED")
         if f["noise"]:
-            tags.append("ruído")
+            tags.append("noise")
         if f["run_label"]:
             tags.append(f["run_label"])
         star = "+" if (f["domain"], f["subject"], f["attribute"]) in new else " "
         print(_visible(f" {star} {f['subject']}  {f['attribute']}: {value}  [{', '.join(tags)}]"))
     if not facts:
-        print("\n(nenhum fato: ainda não sabemos quase nada sobre o binário)")
-    print("\n+ = novo nesta versão")
+        print("\n(no facts: we still know almost nothing about the binary)")
+    print("\n+ = new in this version")
     return 0
 
 
 def _cmd_simulate(conn, cfg, args) -> int:
     v = model.load_simulated(conn, cfg, args.sample_id, Path(args.source))
     if v is None:
-        print("fatos simulados já carregados: nenhuma versão nova")
+        print("simulated facts already loaded: no new version")
     else:
-        print(f"fatos simulados carregados (sugerido_simbolico): v{v}")
+        print(f"simulated facts loaded (symbolic suggestions): v{v}")
     return 0
 
 
@@ -335,17 +339,20 @@ def _cmd_env(conn, cfg, args) -> int:
     if args.env_cmd == "set":
         data = args.text.encode() if args.text is not None else Path(args.file).read_bytes()
         environment.put(conn, cfg, args.name, data)
-        print(f"{args.name} gravado em {cfg.env_dir} (fato assumido nas amostras que o citam)")
+        print(
+            f"{args.name} written to {cfg.env_dir} (assumed fact for the samples that refer to it)"
+        )
     elif args.env_cmd == "rm":
         environment.delete(conn, cfg, args.name)
-        print(f"{args.name} apagado de {cfg.env_dir}")
+        print(f"{args.name} deleted from {cfg.env_dir}")
     else:
         for name, sha in environment.manifest(cfg).items():
             print(f"{name:<30} {sha[:12]}")
-        print("últimas mudanças:")
+        print("latest changes:")
         for c in environment.changes(conn, limit=10):
             run = f" ({c['run_label']})" if c["run_label"] else ""
-            print(f"  {c['at']}  {c['name']}  {c['action']}  origem={c['origin']}{run}")
+            origin = _ORIGIN.get(c["origin"], c["origin"])
+            print(f"  {c['at']}  {c['name']}  {c['action']}  origin={origin}{run}")
     return 0
 
 
@@ -370,15 +377,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return _cmd_serve(cfg, args)
         except OSError as e:
-            print(f"erro: não deu para abrir a porta {args.port}: {e}", file=sys.stderr)
+            print(f"error: could not open port {args.port}: {e}", file=sys.stderr)
             return 1
         except (KeyboardInterrupt, Terminated):
-            print("interface encerrada", file=sys.stderr)
+            print("interface stopped", file=sys.stderr)
             return 0
     try:
         conn = db.connect(cfg)
     except RuntimeError as e:
-        print(f"erro: {e}", file=sys.stderr)
+        print(f"error: {e}", file=sys.stderr)
         return 1
     try:
         if args.cmd == "corpus":
@@ -397,16 +404,16 @@ def main(argv: list[str] | None = None) -> int:
         }[args.cmd]
         return handler(conn, cfg, args)
     except (LookupError, RuntimeError, OSError, ValueError, sqlite3.Error) as e:
-        print(f"erro: {e}", file=sys.stderr)
+        print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print(
-            "interrompido: a execução foi encerrada e registrada como executor_error",
+            "interrupted: the run was stopped and recorded as executor_error",
             file=sys.stderr,
         )
         return 130
     except Terminated as t:
-        print(f"encerrado pelo sinal {t.signum}: execução encerrada e registrada", file=sys.stderr)
+        print(f"terminated by signal {t.signum}: the run was stopped and recorded", file=sys.stderr)
         return 128 + t.signum
     finally:
         conn.close()

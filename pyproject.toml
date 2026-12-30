@@ -33,3 +33,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # Linhas de trace reais são longas; fixtures importadas de outro módulo de teste são "redefinidas".
 "tests/*" = ["E501", "F811"]
+"src/malverse/i18n.py" = ["E501"]

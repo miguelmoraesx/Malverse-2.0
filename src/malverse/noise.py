@@ -6,20 +6,20 @@ do digest da versão. Mudar esta lista exige subir NOISE_VERSION.
 
 from __future__ import annotations
 
-NOISE_VERSION = "1"
+NOISE_VERSION = "2"  # 2: motivos em inglês
 
 _EXACT = {
-    "/etc/ld.so.preload": "o loader dinâmico sempre procura este arquivo",
-    "/etc/ld.so.cache": "cache de bibliotecas lido pelo loader dinâmico",
-    "/etc/localtime": "fuso horário lido pela libc",
+    "/etc/ld.so.preload": "the dynamic loader always looks for this file",
+    "/etc/ld.so.cache": "library cache read by the dynamic loader",
+    "/etc/localtime": "time zone read by libc",
 }
 _CONTAINS = {
-    "/glibc-hwcaps/": "busca do loader por variantes da biblioteca otimizadas para a CPU",
+    "/glibc-hwcaps/": "loader search for CPU-optimized library variants",
 }
 _PREFIX = {
-    "/usr/lib/locale/": "dados de localização da libc",
-    "/usr/share/locale/": "dados de localização da libc",
-    "/usr/lib/x86_64-linux-gnu/gconv/": "conversão de caracteres da libc",
+    "/usr/lib/locale/": "libc locale data",
+    "/usr/share/locale/": "libc locale data",
+    "/usr/lib/x86_64-linux-gnu/gconv/": "libc character set conversion",
 }
 
 

@@ -49,7 +49,7 @@ def test_exit_code_comes_from_trace_and_stderr_is_captured(conn, cfg, built_corp
     assert r.status is RunStatus.COMPLETED
     assert r.exit_code == 2
     stderr = Path(r.run_dir, "evidence", "stderr").read_text()
-    assert "configuração ausente" in stderr
+    assert "missing configuration" in stderr
 
 
 def test_run_labels_are_sequential_per_sample(conn, cfg, built_corpus):
